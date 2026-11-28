@@ -166,7 +166,7 @@ CTX ▮▮▮▯▯▯▯▯ 42.6% (1.0M) │ CACHE 88%·3m42s │ TTFT 1.9s·15
 写到一半撞上 `5h` / `7d` 限额，或者手头同时管理多个 Ultra / Pro / Free 账号（支持 macOS Keychain / Linux Secret Service / Windows 凭据管理器 + 无头 0600 兜底）？
 
 - **零干扰上号与智能分级（`agy-bar account add` / `import`）**：
-  - `agy-bar account add [别名]` 默认通过本机临时 `127.0.0.1` PKCE 回调拉起浏览器授权（自动走免 TUN 本地代理换 token），**绝不清空当前活跃钥匙串、不启停 `agy`、不打断任何正在工作的终端**，授权完自动拉取最新等级与 `5h/7d` 实时额度（加 `--activate` 可顺便立即切换；无浏览器环境支持 `--token <refresh_token|json|->`；也支持 Cockpit Tools / JSON 一键 `agy-bar account import --refresh`）。
+  - `agy-bar account add [别名]` 默认通过本机临时 `127.0.0.1` PKCE 回调拉起浏览器授权（自动走免 TUN 本地代理换 token），**绝不清空当前活跃钥匙串、不启停 `agy`、不打断任何正在工作的终端**，授权完自动拉取最新等级与 `5h/7d` 实时额度（加 `--activate` 可顺便立即切换；无浏览器环境支持 `--token <refresh_token|json|->`；也支持通过 `agy-bar account import <file.json> --refresh` 批量导入标准 OAuth JSON 账号文件）。
   - 未手动改权重的账号自动按订阅等级赋权（`ULTRA = 80` / `PRO = 60` / `FREE = 20`；`0` = 仅手动切换），遇到 OAuth `invalid_grant` 失效号持久化标红 `REVOKED` 并自动踢出自动选号池。
 - **`agy` TUI 内原生 0 Token `/swap` + `/exit` 精准原地续跑**：
   - 直接在 `agy` 对话框敲 `/` 选 `/swap`（0 token、0 模型请求）：
@@ -235,7 +235,7 @@ agy-bar proxy set 127.0.0.1:7897
 # 多账号免浏览器无感切换 & CLI 额度管理（纯可选，三端支持 macOS / Linux / Windows）
 agy-bar account save work [--refresh]   # 收录当前已登录的 agy 账号至系统钥匙串（无头环境自动降级 0600 文件）
 agy-bar account add alt1                # 独立本地 OAuth 回调上号（不动当前活跃钥匙串、免开关 agy、入库自动拉取实时额度与等级）；也支持 --token <refresh_token> / --via-agy
-agy-bar account import [--refresh]      # 一键导入 Cockpit Tools（~/.cockpit_tools）现有账号或导出的 JSON 文件，可选立即刷新额度
+agy-bar account import <file.json> [--refresh]  # 从标准 OAuth JSON 文件或本地账号目录批量导入，可选立即刷新额度
 agy-bar account ls [--refresh] [--json] # 查看全部账号的权重、Gemini / Claude 5h/7d 额度条、READY/LOW/LIMITED/REVOKED 与解锁倒计时
 agy-bar account refresh [别名...]       # 手动一键走本地代理拉取最新实时 5h/7d 额度与订阅等级（失效号自动标红 REVOKED 并踢出自动切号池）
 agy-bar account weight main 100 alt1 80 free 0  # 设置账号调用优先级权重（默认按等级 ULTRA=80 / PRO=60 / FREE=20；0 = 仅手动切换）

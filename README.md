@@ -166,7 +166,7 @@ Replaces identical `agy --dangerously-skip-permissions` tabs across Ghostty, iTe
 Hit a `5h` or `7d` cap mid-task, or juggling Ultra / Pro / Free accounts across macOS, Linux, and Windows?
 
 - **Zero-Disruption Onboarding (`agy-bar account add` / `import`)**:
-  - `agy-bar account add [alias]` runs a standalone local `127.0.0.1` PKCE OAuth flow through your no-TUN proxy — **never clears your active OS Keychain or interrupts running `agy` tabs**, keeps your active account intact (pass `--activate` to switch immediately), and auto-fetches live tier + `5h/7d` quotas. Also supports headless `--token <refresh_token|json|->`, one-command Cockpit Tools / JSON `agy-bar account import --refresh`, and `--via-agy` fallback.
+  - `agy-bar account add [alias]` runs a standalone local `127.0.0.1` PKCE OAuth flow through your no-TUN proxy — **never clears your active OS Keychain or interrupts running `agy` tabs**, keeps your active account intact (pass `--activate` to switch immediately), and auto-fetches live tier + `5h/7d` quotas. Also supports headless `--token <refresh_token|json|->`, batch standard OAuth JSON imports (`agy-bar account import <file.json> --refresh`), and `--via-agy` fallback.
   - Untouched accounts automatically get sensible tier priority weights (`ULTRA = 80`, `PRO = 60`, `FREE = 20`; `0` = manual-only); revoked tokens (`invalid_grant`) are persisted as `REVOKED` and automatically excluded from auto-selection.
 - **Zero-Token In-TUI `/swap` + Exact-Session Handoff**:
   - Right inside `agy` CLI TUI (0 tokens, native `/` menu):
@@ -236,7 +236,7 @@ agy-bar proxy set 127.0.0.1:7897
 # Browser-free multi-account vault & CLI quota management (opt-in, macOS/Linux/Windows)
 agy-bar account save work [--refresh]   # Snapshot current logged-in agy account into OS keyring (or 0600 fallback)
 agy-bar account add alt1                # Standalone local OAuth sign-in (never wipes active Keychain, auto-fetches quota & tier); or --token <refresh_token> / --via-agy
-agy-bar account import [--refresh]      # Import existing accounts from Cockpit Tools (~/.cockpit_tools) or JSON + optional live refresh
+agy-bar account import <file.json> [--refresh]  # Batch-import accounts from standard OAuth JSON files/directories + optional live refresh
 agy-bar account ls [--refresh] [--json] # Show all saved accounts, tier weights, 5h/7d gauges, READY/LOW/LIMITED/REVOKED & reset timers
 agy-bar account refresh [alias...]      # Manual live quota & tier refresh via local proxy (persists REVOKED status on invalid_grant)
 agy-bar account weight main 100 alt1 80 free 0  # Set priority weights (defaults: ULTRA=80, PRO=60, FREE=20; 0 = manual only)

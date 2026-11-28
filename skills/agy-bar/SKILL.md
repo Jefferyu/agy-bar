@@ -1,6 +1,6 @@
 ---
 name: agy-bar
-description: Inspect and customize the agy-bar statusline, launch agy through a local proxy without TUN mode, switch/import multiple Antigravity accounts (including Cockpit Tools or JSON) without reopening a browser and check passive CLI quota status, generate workspace handoff summaries, set concise terminal tab titles, check local CLI usage stats and estimated API costs, monitor concurrent CLI sessions, or debug payloads for Antigravity CLI. Use when the user asks to configure agy-bar, set up or check no-TUN proxy for agy, switch/save/import/list multi-account logins or handoff context, rename/summarize the terminal tab title, switch themes/presets/colorMode/barStyle, toggle items, or run stats/monitor/debug.
+description: Inspect and customize the agy-bar statusline, launch agy through a local proxy without TUN mode, switch/import multiple Antigravity accounts (via local OAuth, standard JSON exports, or refresh tokens) without reopening a browser and check passive CLI quota status, generate workspace handoff summaries, set concise terminal tab titles, check local CLI usage stats and estimated API costs, monitor concurrent CLI sessions, or debug payloads for Antigravity CLI. Use when the user asks to configure agy-bar, set up or check no-TUN proxy for agy, switch/save/import/list multi-account logins or handoff context, rename/summarize the terminal tab title, switch themes/presets/colorMode/barStyle, toggle items, or run stats/monitor/debug.
 ---
 <!-- agy-bar: managed skill -->
 
@@ -23,7 +23,7 @@ agy-bar <command>   # installed at ~/.local/bin/agy-bar (or: node ~/.gemini/conf
 | Manage shell hook / toggle / exports | `agy-bar proxy hook\|unhook` / `agy-bar proxy on\|off` / `agy-bar proxy env` |
 | Save / add / list multi-account logins | `agy-bar account save [alias] [--refresh]` / `agy-bar account add [alias] [--token <rt>] [--activate]` / `agy-bar account ls [--refresh] [--json]` |
 | Actively refresh live quotas (all or 1) | `agy-bar account refresh [aliases...] [--proxy <url>] [--no-proxy]` (manual opt-in, marks revoked tokens) |
-| Import from Cockpit Tools or JSON file | `agy-bar account import [path] [--refresh] [--dry-run] [--include-disabled]` |
+| Batch-import standard OAuth JSON file/dir | `agy-bar account import <path> [--refresh] [--dry-run] [--include-disabled]` |
 | Switch accounts (browser-free) | `agy-bar switch [alias\|next] [--family auto\|gemini\|claude] [--refresh]` (interactive picker: `h` handoff, `r` refresh, `+/-` weight; or zero-token `/swap` in `agy` TUI) |
 | Workspace context handoff | `agy-bar handoff --print` (or user TTY: `agy-bar handoff`; or zero-token `/swap` then `/exit` for exact-session resume) |
 | Rename / remove / encrypted backup | `agy-bar account rename <old> <new>` / `agy-bar account rm <alias>` / `agy-bar account backup\|restore <file>` |
