@@ -15,7 +15,8 @@ import {
   runDoctor,
   uninstallAgyBar,
 } from '../src/installer.mjs';
-import { targetSkillPath } from '../src/skill.mjs';
+import { targetSkillPath, targetStatsSkillPath } from '../src/skill.mjs';
+import { agyHooksPath, TUI_HOOK_NAME } from '../src/tui-hook.mjs';
 
 test('buildCommand generates shell-safe commands for POSIX and Windows', () => {
   const macCmd = buildCommand('/opt/node bin/node', "/Users/xy's/.gemini/statusline.mjs", 'darwin');
@@ -64,6 +65,11 @@ test('install, upgrade, doctor, and uninstall preserve unrelated settings and re
     assert.equal(installed.installed, true);
     assert.ok(existsSync(installed.scriptPath));
     assert.ok(existsSync(targetSkillPath(fakeHome)));
+    assert.ok(existsSync(targetStatsSkillPath(fakeHome)));
+    assert.equal(installed.tuiHook?.installed, true);
+    assert.equal(installed.tuiHook?.enabled, true);
+    assert.ok(existsSync(agyHooksPath(fakeHome)));
+    assert.ok(JSON.parse(readFileSync(agyHooksPath(fakeHome), 'utf8'))[TUI_HOOK_NAME]);
     assert.equal(installed.shimPath, cliShimPath(fakeHome, 'darwin'));
     assert.ok(existsSync(installed.shimPath));
     assert.ok(readFileSync(installed.shimPath, 'utf8').includes(MANAGED_SHIM_MARKER));
@@ -98,10 +104,13 @@ test('install, upgrade, doctor, and uninstall preserve unrelated settings and re
     assert.equal(removed.restored, true);
     assert.equal(removed.shimRemoved, true);
     assert.equal(removed.shellHookRemoved, true);
+    assert.equal(removed.tuiHookRemoved, true);
     assert.equal(removed.skillRemoved, true);
     assert.ok(!existsSync(cliShimPath(fakeHome, 'darwin')));
     assert.ok(!readFileSync(join(fakeHome, '.zshrc'), 'utf8').includes('# >>> agy-bar proxy >>>'));
+    assert.ok(!existsSync(agyHooksPath(fakeHome)));
     assert.ok(!existsSync(targetSkillPath(fakeHome)));
+    assert.ok(!existsSync(targetStatsSkillPath(fakeHome)));
 
     const afterUninstall = JSON.parse(readFileSync(settingsFile, 'utf8'));
     assert.deepEqual(afterUninstall.statusLine, {
@@ -252,6 +261,8 @@ test('Windows install and runDoctor recognize Base64-encoded statusLine command'
     assert.equal(settingsCheck?.ok, true);
     const titleCheck = report.checks.find((c) => c.name === 'AGY native title');
     assert.equal(titleCheck?.ok, true);
+    const tuiHookCheck = report.checks.find((c) => c.name === 'Zero-token TUI hook (/stats)');
+    assert.equal(tuiHookCheck?.ok, true);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -270,6 +281,36 @@ test('uninstallAgyBar cleans orphan shell hooks even when backup file is absent'
     assert.equal(res.uninstalled, true);
     assert.equal(res.shellHookRemoved, true);
     assert.ok(!readFileSync(zshrc, 'utf8').includes('# >>> agy-bar proxy >>>'));
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('install preserves unrelated /stats skill with warning and respects --no-tui-hook', () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agy-bar-stats-skill-guard-'));
+  try {
+    const customStatsSkill = targetStatsSkillPath(fakeHome);
+    mkdirSync(join(fakeHome, '.gemini', 'skills', 'stats'), { recursive: true });
+    writeFileSync(customStatsSkill, '# User custom stats skill\n', 'utf8');
+
+    const res = installAgyBar({
+      home: fakeHome,
+      executable: '/usr/local/bin/node',
+      platform: 'darwin',
+      withSkill: true,
+      withTuiHook: false,
+    });
+    assert.equal(res.installed, true);
+    assert.equal(res.statsSkillPath, null);
+    assert.match(res.statsSkillWarning, /unrelated stats skill/);
+    assert.equal(readFileSync(customStatsSkill, 'utf8'), '# User custom stats skill\n');
+    assert.equal(res.tuiHook, null);
+    assert.equal(existsSync(agyHooksPath(fakeHome)), false);
+
+    // Uninstall with removeSkill must not delete the unrelated stats skill.
+    const removed = uninstallAgyBar({ home: fakeHome, platform: 'darwin', removeSkill: true });
+    assert.equal(removed.uninstalled, true);
+    assert.equal(readFileSync(customStatsSkill, 'utf8'), '# User custom stats skill\n');
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

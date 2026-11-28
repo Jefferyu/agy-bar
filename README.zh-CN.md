@@ -125,9 +125,11 @@ CTX ▮▮▮▯▯▯▯▯ 42.6% (1.0M) │ CACHE 88%·3m42s │ TTFT 1.9s·15
 
 ![agy-bar 8 种进度条风格与主题预览](https://raw.githubusercontent.com/xy-tuoren/agy-bar/main/assets/styles-preview.svg)
 
-### 3. 全量历史 Token 面板与 52 周热力图 (`agy-bar stats`)
+### 3. 全量历史 Token 面板、52 周热力图与 TUI 零 Token `/stats` (`agy-bar stats` & `/stats`)
 
 只读增量扫描本机 Antigravity CLI 与桌面端全部历史会话库（**不读任何聊天正文**，带增量缓存二次运行 `< 20ms`），直接在终端内渲染适配 80 列宽度的 **全量 / 今日 / 本月 / 年度 4 项总览卡片**、**52 周活动热力图**（`purple` / `green` / `cyan` / `amber` 四套渐变，自动适配深浅主题）、连续活跃天数、CLI 与桌面端占比、各模型 TTFT/速率排行、以及 **参考 API 费用与缓存省钱金额**。
+
+**`agy` TUI 内原生零 Token 直出**：`agy-bar install` 会自动配置官方 `PreInvocation` 钩子（`~/.gemini/config/hooks.json`，完整保留你的其他已有 hook；可 `--no-tui-hook` 跳过或随时 `agy-bar hook on|off|uninstall`）并在 `agy` 原生 `/` 补全菜单注册 `/stats`。直接在 `agy` 对话框敲 `/` 选 `/stats`（支持 `/stats today`、`/stats 30d --palette green --52w` 以及 `/agy-bar accounts` / `/agy-bar monitor` / `/agy-bar doctor`），即可在模型调用前直接短路，**0 token、0 模型请求、全 24-bit 真彩内联渲染**；若后面接自然语言追问（如 `/stats 为什么今天费用飙升`），则自动放行给 Agent 正常分析。
 
 ![agy-bar 52 周终端 Token 热力图预览](https://raw.githubusercontent.com/xy-tuoren/agy-bar/main/assets/stats-preview.svg)
 
@@ -221,8 +223,9 @@ agy-bar switch next --family claude --handoff  # 自动切至最充裕的 Claude
 agy-bar config set autoSwitchOnLimit on autoHandoff on  # 可选：新开 `agy` 自动跳过限额号 + 限额敲 `/exit` 后原地自动切号续跑
 agy-bar account backup vault.enc.json          # 导出 AES-256-GCM 加密备份（恢复：`agy-bar account restore`）
 
-# 统计、定价、监视面板、标签标题与抓包调试
-agy-bar stats [today|7d|30d|all] [--palette purple|green|cyan|amber] [--source all|cli|desktop|ledger] [--json]
+# 统计、零 Token TUI Hook、定价、监视面板、标签标题与抓包调试
+agy-bar stats [today|7d|30d|all] [--palette purple|green|cyan|amber] [--source all|cli|desktop|ledger] [--52w] [--json]
+agy-bar hook status | install | on | off | uninstall  # 管理 ~/.gemini/config/hooks.json 中的零 Token /stats 内联钩子
 agy-bar pricing show [--json] | sync | set <model> <in> <out> [cacheRead] | reset
 agy-bar monitor [--once]
 agy-bar title ["简短主题"]       # 查看当前标题、设置主题，或：agy-bar title --clear

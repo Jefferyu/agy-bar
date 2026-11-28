@@ -2,6 +2,15 @@
 
 All notable changes to **agy-bar** are documented here.
 
+## [1.4.0] - 2026-11-28
+
+### Added
+- **Zero-Token Inline `/stats` Dashboard in `agy` CLI TUI (`src/tui-hook.mjs`, `skills/stats/SKILL.md`, `src/skill.mjs`, `src/installer.mjs`, `bin/agy-bar.mjs`)**:
+  - Added an official Antigravity `PreInvocation` hook (`~/.gemini/config/hooks.json`, entry `agy-bar-tui`, installed automatically by `agy-bar install` with `--no-tui-hook` opt-out and managed via `agy-bar hook status|install|on|off|uninstall`) paired with a native `/stats` companion skill (`~/.gemini/skills/stats/SKILL.md`) so `/stats` appears directly inside `agy`'s built-in `/` autocomplete menu with zero new syntax to memorize.
+  - Intercepts bare `/stats [today|7d|30d|all]` (plus `--palette`, `--source`, `--model`, `--width`, `--52w`, `--no-cache`, `--plain`, `--json`), `/agy-bar stats`, `/agy-bar accounts` (`account ls`), `/agy-bar monitor`, and `/agy-bar doctor` (plus `!stats` / `!accounts` / `!monitor` / `!doctor` aliases) **before calling the model** (`terminationBehavior: "terminate"`), rendering full 24-bit truecolor dashboards and aligned heatmaps inline in ~60–190ms with **0 tokens, 0 model requests, and 0 context pollution**.
+  - Keeps non-matching prompts and `invocationNum > 0` steps on an ultra-fast zero-heavy-import pass-through (`{}`), forwards natural-language follow-ups (e.g., `/stats why did cost spike today?`) cleanly to the agent, preserves unrelated user hooks in `hooks.json`, never overwrites unrelated `stats` skills, and supports macOS, Linux, and Windows (`cmd /c`-safe base64 command).
+  - Added `--width` / `--52w` layout width overrides to `agy-bar stats` and added a `Zero-token TUI hook (/stats)` check to `agy-bar doctor`.
+
 ## [1.3.0] - 2026-11-28
 
 ### Added

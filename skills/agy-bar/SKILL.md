@@ -37,7 +37,8 @@ agy-bar <command>   # installed at ~/.local/bin/agy-bar (or: node ~/.gemini/conf
 | Show / hide elements | `agy-bar config enable cost session contextDelta` / `agy-bar config disable dir ttft speed` |
 | Tune alerts, timing, or pricing sync | `agy-bar config set ttftWarnSec 8 ttftDangerSec 15 dbTiming on pricingAutoSync on\|off` |
 | Configure auto-switch & auto-handoff | `agy-bar config set swapHint on\|off autoSwitchOnLimit on\|off autoHandoff on\|off` |
-| Full-history token heatmap & stats | `agy-bar stats [today\|7d\|30d\|all] [--source all\|cli\|desktop\|ledger] [--palette purple\|green\|cyan\|amber]` |
+| Full-history token heatmap & stats | `agy-bar stats [today\|7d\|30d\|all] [--source all\|cli\|desktop\|ledger] [--palette purple\|green\|cyan\|amber] [--52w]` |
+| Zero-token inline `/stats` TUI hook | `agy-bar hook status\|install\|on\|off\|uninstall` (inside `agy`: type `/stats`, `/agy-bar stats`, `/agy-bar accounts`, `/agy-bar monitor`, `/agy-bar doctor`) |
 | Inspect, sync, or override model pricing | `agy-bar pricing show` / `agy-bar pricing sync` / `agy-bar pricing set <model> <in> <out> [cacheRead]` |
 | Multi-CLI live monitor | `agy-bar monitor [--once]` |
 | Redacted payload debug | `agy-bar debug --capture` then `agy-bar debug` |

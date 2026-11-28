@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { delimiter, dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -105,6 +105,15 @@ import {
 } from '../src/telemetry.mjs';
 import { THEME_NAMES } from '../src/themes.mjs';
 import { isNativeTitleActive } from '../src/title.mjs';
+import { installStatsSkill, targetStatsSkillPath } from '../src/skill.mjs';
+import {
+  agyHooksPath,
+  inspectTuiHook,
+  installedTuiHookScriptPath,
+  installTuiHook,
+  setTuiHookEnabled,
+  uninstallTuiHook,
+} from '../src/tui-hook.mjs';
 
 const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
 
@@ -114,11 +123,12 @@ export const HELP_TEXT = [
   'Usage: agy-bar <command> [options]',
   '',
   'Commands:',
-  '  install [options]       Install statusline + native AGY title hook + global agy-bar CLI',
+  '  install [options]       Install statusline + native AGY title & zero-token /stats hooks + agy-bar CLI',
   '    --proxy-hook          Also install managed agy() shell hook without prompting',
   '    --no-proxy-hook       Skip shell hook without prompting (leaves ~/.zshrc untouched)',
   '    --no-title            Skip configuring AGY native settings.json title hook',
-  '    --no-skill            Skip installing the companion /agy-bar skill',
+  '    --no-tui-hook         Skip installing the zero-token /stats PreInvocation hook (~/.gemini/config/hooks.json)',
+  '    --no-skill            Skip installing the companion /agy-bar and /stats skills',
   '    --no-shim             Skip installing the ~/.local/bin/agy-bar shortcut command',
   '    -y, --yes             Non-interactive install (keeps ~/.zshrc untouched unless --proxy-hook)',
   `    --shell <name>        Target shell for the hook (${SUPPORTED_SHELLS.join(' | ')})`,
@@ -189,9 +199,16 @@ export const HELP_TEXT = [
   `    --source <src>        ${SOURCE_NAMES.join(' | ')} (default: all — scans CLI + Desktop DBs)`,
   `    --palette <name>      Heatmap ramp: ${HEATMAP_PALETTE_NAMES.join(' | ')} (default: purple)`,
   '    --model <filter>      Filter by model substring (e.g. claude, carbon, neon)',
+  '    --width <cols>        Override layout width (e.g. 120 for full 52w heatmap; shorthand: --52w)',
   '    --no-cache            Force full re-scan of conversation DBs',
   '    --json                Output machine-readable JSON',
   '    --plain               Disable ANSI colors',
+  '',
+  '  hook [subcommand]       Manage zero-token inline /stats PreInvocation hook (~/.gemini/config/hooks.json)',
+  '    status                Show hook status, /stats skill status & supported inline commands (default)',
+  '    install | on          Install or enable the PreInvocation hook (+ /stats skill) for 0-token /stats in agy',
+  '    off                   Disable the hook without removing it from hooks.json',
+  '    uninstall | rm        Remove managed agy-bar-tui entry from hooks.json (preserves other hooks)',
   '',
   '  pricing [subcommand]    Inspect, sync, or override local model reference API pricing',
   '    show [--json]         Show cache status and active per-1M token rates (default)',
@@ -239,6 +256,9 @@ function parseFlags(args) {
     else if (arg === '--with-shim') flags.withShim = true;
     else if (arg === '--no-title') flags.withTitle = false;
     else if (arg === '--with-title') flags.withTitle = true;
+    else if (arg === '--no-tui-hook') flags.withTuiHook = false;
+    else if (arg === '--with-tui-hook') flags.withTuiHook = true;
+    else if (arg === '--52w') flags.width = '120';
     else if (arg === '--no-shell-hook' || arg === '--no-proxy-hook') flags.withShellHook = false;
     else if (arg === '--with-shell-hook' || arg === '--proxy-hook') flags.withShellHook = true;
     else if (arg === '--yes' || arg === '-y') flags.yes = true;
@@ -348,6 +368,11 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
 
+  if (command === 'hook') {
+    handleHookCommand(rest);
+    return;
+  }
+
   if (command === 'install') {
     const { flags } = parseFlags(rest);
     const withShim = flags.withShim ?? true;
@@ -374,6 +399,7 @@ export async function main(argv = process.argv.slice(2)) {
       withSkill: flags.withSkill ?? true,
       withShim,
       withTitle: flags.withTitle ?? true,
+      withTuiHook: flags.withTuiHook ?? true,
       withShellHook: hookDecision.enable,
       shell: flags.shell ?? null,
       preset: flags.preset ?? null,
@@ -385,6 +411,13 @@ export async function main(argv = process.argv.slice(2)) {
       console.log(`Installed native AGY title hook at ${result.titleScriptPath}`);
     } else if (result.titleWarning) {
       console.log(`Note: ${result.titleWarning}`);
+    }
+    if (result.tuiHook?.installed) {
+      console.log(
+        `${result.tuiHook.updated ? 'Updated' : 'Installed'} zero-token /stats PreInvocation hook: ${result.tuiHook.path}${result.tuiHook.enabled ? '' : ' (currently disabled — run "agy-bar hook on" to enable)'}`,
+      );
+    } else if (result.tuiHook?.warning) {
+      console.log(`Note: ${result.tuiHook.warning}`);
     }
     console.log(`Updated AGY settings: ${result.settingsPath}`);
     if (result.shimPath) {
@@ -418,7 +451,12 @@ export async function main(argv = process.argv.slice(2)) {
     if (result.skillPath) {
       console.log(`Installed companion /agy-bar skill: ${result.skillPath}`);
     }
-    console.log('Restart agy to activate the new statusline.');
+    if (result.statsSkillPath) {
+      console.log(`Installed native /stats slash skill: ${result.statsSkillPath}`);
+    } else if (result.statsSkillWarning) {
+      console.log(`Note: ${result.statsSkillWarning}`);
+    }
+    console.log('Restart agy to activate the new statusline & zero-token /stats command.');
     return;
   }
 
@@ -443,6 +481,9 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     console.log(result.message);
+    if (result.tuiHookRemoved && result.tuiHookPath) {
+      console.log(`Removed zero-token /stats PreInvocation hook from: ${result.tuiHookPath}`);
+    }
     if (result.shellHookPaths?.length) {
       console.log(`Removed managed shell hook from: ${result.shellHookPaths.join(', ')}`);
     }
@@ -513,7 +554,15 @@ export async function main(argv = process.argv.slice(2)) {
       maybeTriggerBackgroundPricingSync({ enabled: true });
     }
     const color = !flags.plain && !('NO_COLOR' in process.env) && cfg.theme !== 'mono';
-    console.log(formatStatsReport(report, { color, theme: cfg.theme, heatmapPalette: palette }));
+    let columns = process.stdout.columns || 100;
+    if (flags.width !== undefined) {
+      const parsedW = Number(flags.width);
+      if (!Number.isFinite(parsedW) || parsedW < 60 || parsedW > 240) {
+        throw new Error('--width must be a number between 60 and 240.');
+      }
+      columns = parsedW;
+    }
+    console.log(formatStatsReport(report, { color, theme: cfg.theme, heatmapPalette: palette, columns }));
     return;
   }
 
@@ -696,6 +745,118 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   throw new Error(`Unknown command "${command}". Run "agy-bar --help" for usage.`);
+}
+
+function handleHookCommand(args) {
+  const [sub = 'status', ...rest] = args;
+  const { flags } = parseFlags(rest);
+
+  if (sub === 'help' || sub === '--help' || sub === '-h') {
+    console.log(
+      [
+        'Usage: agy-bar hook <subcommand>',
+        '',
+        '  status           Show PreInvocation hook & /stats skill status (default)',
+        '  install | on     Install or enable zero-token /stats hook in ~/.gemini/config/hooks.json',
+        '  off              Disable the hook without removing it from hooks.json',
+        '  uninstall | rm   Remove agy-bar-tui from ~/.gemini/config/hooks.json (preserves other hooks)',
+      ].join('\n'),
+    );
+    return;
+  }
+
+  if (sub === 'status') {
+    const info = inspectTuiHook();
+    const statsSkill = targetStatsSkillPath();
+    const statsSkillInstalled = existsSync(statsSkill);
+    if (flags.json) {
+      console.log(
+        JSON.stringify(
+          {
+            ...info,
+            statsSkillPath: statsSkill,
+            statsSkillInstalled,
+            supportedCommands: ['/stats [today|7d|30d|all]', '/agy-bar stats', '/agy-bar accounts', '/agy-bar monitor', '/agy-bar doctor'],
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    const statusLabel = info.parseError
+      ? `parse error (${info.parseError})`
+      : info.enabled
+        ? 'enabled (zero-token inline commands active)'
+        : info.installed
+          ? 'installed but disabled (run "agy-bar hook on")'
+          : 'not installed (run "agy-bar hook install")';
+    console.log(`Hooks config:   ${info.path}`);
+    console.log(`TUI hook:       ${statusLabel}`);
+    console.log(`/stats skill:   ${statsSkillInstalled ? statsSkill : 'not installed'}`);
+    console.log('Zero-token TUI: /stats [today|7d|30d|all] [--palette green|cyan|amber] [--52w]');
+    console.log('                /agy-bar stats · /agy-bar accounts · /agy-bar monitor · /agy-bar doctor');
+    console.log('                (Natural-language follow-ups like "/stats why did cost spike?" still go to the model.)');
+    return;
+  }
+
+  if (sub === 'install' || sub === 'on') {
+    const installedPath = installedTuiHookScriptPath();
+    const scriptPath = existsSync(installedPath)
+      ? installedPath
+      : fileURLToPath(new URL('../src/tui-hook.mjs', import.meta.url));
+    const res = installTuiHook({
+      executable: realpathSync(process.execPath),
+      scriptPath,
+      enabled: true,
+    });
+    if (res.warning) {
+      console.log(`Note: ${res.warning}`);
+      process.exitCode = 1;
+      return;
+    }
+    let statsRes = null;
+    if (flags.withSkill !== false) {
+      const sourceStatsSkill = fileURLToPath(new URL('../skills/stats/SKILL.md', import.meta.url));
+      if (existsSync(sourceStatsSkill)) {
+        statsRes = installStatsSkill({ sourcePath: sourceStatsSkill });
+      }
+    }
+    console.log(`${res.updated ? 'Enabled' : 'Installed'} zero-token TUI hook in ${res.path}`);
+    if (statsRes?.installed) {
+      console.log(`Installed native /stats skill: ${statsRes.path}`);
+    } else if (statsRes?.warning) {
+      console.log(`Note: ${statsRes.warning}`);
+    }
+    console.log('Restart agy (or check /hooks and /skills reload) — then run /stats directly in agy with 0 tokens.');
+    return;
+  }
+
+  if (sub === 'off' || sub === 'disable') {
+    const res = setTuiHookEnabled({ enabled: false });
+    if (!res.installed) {
+      console.log(`Zero-token TUI hook is not installed in ${agyHooksPath()}.`);
+      return;
+    }
+    console.log(`Disabled zero-token TUI hook in ${res.path}. Re-enable anytime with "agy-bar hook on".`);
+    return;
+  }
+
+  if (sub === 'uninstall' || sub === 'rm' || sub === 'remove') {
+    const res = uninstallTuiHook();
+    if (!res.removed) {
+      console.log(`No managed agy-bar-tui hook found in ${res.path}.`);
+      return;
+    }
+    console.log(
+      res.deletedFile
+        ? `Removed zero-token TUI hook and cleaned empty ${res.path}.`
+        : `Removed agy-bar-tui from ${res.path} (preserved your other hooks).`,
+    );
+    return;
+  }
+
+  throw new Error(`Unknown hook subcommand "${sub}". Run "agy-bar hook --help" for usage.`);
 }
 
 async function handleProxyCommand(args) {

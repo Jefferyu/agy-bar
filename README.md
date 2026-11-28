@@ -125,9 +125,11 @@ Choose from **8 gauge styles** (`segments` default `▮▮▮▯▯▯`, `square
 
 ![agy-bar 8 gauge styles and themes preview](https://raw.githubusercontent.com/xy-tuoren/agy-bar/main/assets/styles-preview.svg)
 
-### 3. Full-History Token Dashboard & 52-Week Heatmap (`agy-bar stats`)
+### 3. Full-History Token Dashboard & Zero-Token Inline `/stats` (`agy-bar stats` & `/stats`)
 
 Incrementally scans local Antigravity CLI & Desktop conversation DBs in **read-only mode** (never reads prompt/reply text; `< 20ms` cached) to render an 80-col-safe 4-card overview (`All-Time / Today / Month / Year`), a **52-week terminal activity heatmap** (`purple` / `green` / `cyan` / `amber`, auto-adapted for dark & light themes), active streaks, CLI vs Desktop breakdown, per-model TTFT/speed table, and **estimated API cost + cache savings**.
+
+**Zero-Token Inline TUI Mode**: `agy-bar install` registers an official Antigravity `PreInvocation` hook (`~/.gemini/config/hooks.json`, preserving any existing hooks; opt out via `--no-tui-hook` or manage via `agy-bar hook on|off|uninstall`) paired with a native `/stats` skill in `agy`'s `/` autocomplete menu. Typing `/stats` (or `/stats today`, `/stats 30d --palette green`, `/agy-bar accounts`, `/agy-bar monitor`, `/agy-bar doctor`) inside `agy` short-circuits **before calling the model** — rendering the full 24-bit true-color dashboard inline with **0 tokens and 0 model requests**, while natural-language questions like `/stats why did cost spike today?` still pass through to the agent normally.
 
 ![agy-bar 52-week terminal token heatmap preview](https://raw.githubusercontent.com/xy-tuoren/agy-bar/main/assets/stats-preview.svg)
 
@@ -221,8 +223,9 @@ agy-bar switch next --family claude --handoff  # Switch to best READY Claude acc
 agy-bar config set autoSwitchOnLimit on autoHandoff on  # Optional: auto-skip LIMITED accounts on launch & auto-resume on /exit after hitting 0%
 agy-bar account backup vault.enc.json          # AES-256-GCM encrypted backup (restore with `agy-bar account restore`)
 
-# Stats, pricing, monitor, tab title & debug
-agy-bar stats [today|7d|30d|all] [--palette purple|green|cyan|amber] [--source all|cli|desktop|ledger] [--json]
+# Stats, zero-token TUI hook, pricing, monitor, tab title & debug
+agy-bar stats [today|7d|30d|all] [--palette purple|green|cyan|amber] [--source all|cli|desktop|ledger] [--52w] [--json]
+agy-bar hook status | install | on | off | uninstall  # Manage zero-token inline /stats PreInvocation hook in ~/.gemini/config/hooks.json
 agy-bar pricing show [--json] | sync | set <model> <in> <out> [cacheRead] | reset
 agy-bar monitor [--once]
 agy-bar title ["short topic"]   # Inspect active title, set custom topic, or: agy-bar title --clear

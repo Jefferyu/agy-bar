@@ -8,7 +8,8 @@ import { SAMPLE_PAYLOADS } from './preview.mjs';
 import { redactProxyUrl } from './proxy.mjs';
 import { renderStatusline } from './render.mjs';
 import { inspectShellHook, installShellHook, uninstallShellHook } from './shell-hook.mjs';
-import { installSkill, targetSkillPath, uninstallSkill } from './skill.mjs';
+import { installSkill, installStatsSkill, targetSkillPath, targetStatsSkillPath, uninstallSkill } from './skill.mjs';
+import { inspectTuiHook, installedTuiHookScriptPath, installTuiHook, uninstallTuiHook } from './tui-hook.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const MANAGED_SHIM_MARKER = 'agy-bar: managed shim';
@@ -156,6 +157,12 @@ function copyRuntimeFiles(sourceRoot, destAppDir, platform = process.platform) {
     mkdirSync(join(destAppDir, 'skills', 'agy-bar'), { recursive: true });
     copyFileSync(skillSource, join(destAppDir, 'skills', 'agy-bar', 'SKILL.md'));
   }
+
+  const statsSkillSource = join(sourceRoot, 'skills', 'stats', 'SKILL.md');
+  if (existsSync(statsSkillSource)) {
+    mkdirSync(join(destAppDir, 'skills', 'stats'), { recursive: true });
+    copyFileSync(statsSkillSource, join(destAppDir, 'skills', 'stats', 'SKILL.md'));
+  }
 }
 
 export function installAgyBar({
@@ -166,6 +173,7 @@ export function installAgyBar({
   withSkill = true,
   withShim = true,
   withTitle = true,
+  withTuiHook = true,
   withShellHook = false,
   shell = null,
   preset = null,
@@ -174,10 +182,18 @@ export function installAgyBar({
   sourceRoot = PACKAGE_ROOT,
 } = {}) {
   let skillDest = null;
+  let statsSkillPath = null;
+  let statsSkillWarning = null;
   if (withSkill) {
     const skillSource = join(sourceRoot, 'skills', 'agy-bar', 'SKILL.md');
     if (existsSync(skillSource)) {
       skillDest = installSkill({ home, sourcePath: skillSource });
+    }
+    const statsSkillSource = join(sourceRoot, 'skills', 'stats', 'SKILL.md');
+    if (existsSync(statsSkillSource)) {
+      const statsRes = installStatsSkill({ home, sourcePath: statsSkillSource });
+      statsSkillPath = statsRes.path;
+      statsSkillWarning = statsRes.warning;
     }
   }
 
@@ -190,6 +206,16 @@ export function installAgyBar({
   const cfgPath = configPath(home);
 
   copyRuntimeFiles(sourceRoot, appDir, platform);
+
+  let tuiHook = null;
+  if (withTuiHook) {
+    tuiHook = installTuiHook({
+      home,
+      executable,
+      scriptPath: installedTuiHookScriptPath(home),
+      platform,
+    });
+  }
 
   let shimPath = null;
   let shimWarning = null;
@@ -299,9 +325,12 @@ export function installAgyBar({
     shimPath,
     shimWarning,
     shellHook,
+    tuiHook,
     settingsPath,
     configPath: cfgPath,
     skillPath: skillDest,
+    statsSkillPath,
+    statsSkillWarning,
     command,
     config: savedConfig,
   };
@@ -371,6 +400,7 @@ export function uninstallAgyBar({
 
   const shimRemoved = uninstallCliShim({ home, platform });
   const hookResult = uninstallShellHook({ home, platform, env });
+  const tuiHookResult = uninstallTuiHook({ home });
   if (hadApp) {
     rmSync(appDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
@@ -385,7 +415,14 @@ export function uninstallAgyBar({
   }
 
   const removedAnything = Boolean(
-    hadBackup || hadApp || shimRemoved || hookResult.removed || skillResult?.removed || titleRestored || (purge && hadCfgDir),
+    hadBackup ||
+      hadApp ||
+      shimRemoved ||
+      hookResult.removed ||
+      tuiHookResult.removed ||
+      skillResult?.removed ||
+      titleRestored ||
+      (purge && hadCfgDir),
   );
   if (!removedAnything) {
     return {
@@ -395,6 +432,8 @@ export function uninstallAgyBar({
       shimRemoved: false,
       shellHookRemoved: false,
       shellHookPaths: [],
+      tuiHookRemoved: false,
+      tuiHookPath: null,
       skillRemoved: false,
       purged: false,
       message: 'agy-bar is not currently installed.',
@@ -408,6 +447,8 @@ export function uninstallAgyBar({
     shimRemoved,
     shellHookRemoved: hookResult.removed,
     shellHookPaths: hookResult.rcPaths,
+    tuiHookRemoved: Boolean(tuiHookResult.removed),
+    tuiHookPath: tuiHookResult.removed ? tuiHookResult.path : null,
     skillRemoved: Boolean(skillResult?.removed),
     purged: purge && hadCfgDir,
     message: restored
@@ -510,11 +551,32 @@ export function runDoctor({ home = homedir(), platform = process.platform, env =
   });
 
   const skillInstalled = existsSync(skillPath);
+  const statsSkillInstalled = existsSync(targetStatsSkillPath(home));
   checks.push({
     name: 'Companion /agy-bar skill',
     ok: skillInstalled,
     optional: true,
-    detail: skillInstalled ? skillPath : 'Not installed (optional)',
+    detail: skillInstalled
+      ? `${skillPath}${statsSkillInstalled ? ' (+ /stats skill)' : ''}`
+      : 'Not installed (optional)',
+  });
+
+  const tuiHookInfo = inspectTuiHook({ home });
+  const tuiHookScriptExists = existsSync(installedTuiHookScriptPath(home));
+  const tuiHookActive = Boolean(tuiHookInfo.enabled && tuiHookScriptExists);
+  checks.push({
+    name: 'Zero-token TUI hook (/stats)',
+    ok: tuiHookActive,
+    optional: true,
+    detail: tuiHookInfo.parseError
+      ? `Failed to parse ${tuiHookInfo.path}: ${tuiHookInfo.parseError}`
+      : tuiHookActive
+        ? `${tuiHookInfo.path} (agy-bar-tui active${statsSkillInstalled ? ' · /stats ready' : ''} — 0-token inline stats)`
+        : tuiHookInfo.installed && !tuiHookInfo.enabled
+          ? `${tuiHookInfo.path} (disabled — run "agy-bar hook on" to re-enable)`
+          : tuiHookInfo.installed && !tuiHookScriptExists
+            ? `${tuiHookInfo.path} configured, but runtime script is missing (re-run "agy-bar install")`
+            : 'Not installed (optional — run "agy-bar hook install" for zero-token /stats inside agy)',
   });
 
   const cfg = loadConfig(cfgPath);

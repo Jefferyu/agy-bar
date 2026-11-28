@@ -38,4 +38,6 @@ jobs:
           node bin/agy-bar.mjs pricing show --json
           node bin/agy-bar.mjs proxy status --json
           node bin/agy-bar.mjs proxy env
+          node bin/agy-bar.mjs hook status --json
           node -e "import('./src/title.mjs').then(({ renderNativeTitle }) => { const out = renderNativeTitle({ conversation_id: 'ci-smoke', conversation_title: 'CI Check', agent_state: 'idle' }, { touchMarker: false }); if (out !== '✓ CI Check') { console.error('Unexpected title:', out); process.exit(1); } console.log('title smoke:', out); })"
+          node -e "import('./src/tui-hook.mjs').then(async ({ handlePreInvocationPayload }) => { const pass = await handlePreInvocationPayload({ invocationNum: 0, lastUserInput: 'normal prompt' }); if (Object.keys(pass).length !== 0) process.exit(1); const hit = await handlePreInvocationPayload({ invocationNum: 0, lastUserInput: '/stats --plain' }); if (hit.terminationBehavior !== 'terminate' || !hit.injectSteps?.[0]?.errorMessage?.userMessage?.includes('agy-bar token stats')) process.exit(1); console.log('tui-hook smoke: ok'); })"
