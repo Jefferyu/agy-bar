@@ -171,7 +171,7 @@ export function installTuiHook({
       {
         type: 'command',
         command,
-        timeout: 10,
+        timeout: 25,
       },
     ],
   };
@@ -352,6 +352,65 @@ function parseReadOnlyFlags(args, { allowWidth = false, allowOnce = false } = {}
   return { plain, json, width };
 }
 
+function parseRefreshArgs(args, initialFlags = {}) {
+  let plain = Boolean(initialFlags.plain);
+  let json = Boolean(initialFlags.json);
+  let noProxy = false;
+  const targets = [];
+
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    const lower = tok.toLowerCase();
+    if (lower === '--plain') plain = true;
+    else if (lower === '--json') json = true;
+    else if (lower === '--no-proxy') noProxy = true;
+    else if (tok.startsWith('-')) return null;
+    else if (VALID_ALIAS_TOKEN.test(tok)) targets.push(tok);
+    else return null;
+  }
+
+  return {
+    kind: 'refresh',
+    targets,
+    noProxy,
+    plain,
+    json,
+  };
+}
+
+function parseWeightArgs(args, initialFlags = {}) {
+  let plain = Boolean(initialFlags.plain);
+  let json = Boolean(initialFlags.json);
+  const positional = [];
+
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    const lower = tok.toLowerCase();
+    if (lower === '--plain') plain = true;
+    else if (lower === '--json') json = true;
+    else if (tok.startsWith('-')) return null;
+    else positional.push(tok);
+  }
+
+  if (positional.length < 2 || positional.length % 2 !== 0) return null;
+  const pairs = [];
+  for (let i = 0; i < positional.length; i += 2) {
+    const target = positional[i];
+    const rawWeight = positional[i + 1];
+    if (!VALID_ALIAS_TOKEN.test(target) || !/^\d{1,3}$/.test(rawWeight)) return null;
+    const weight = Number(rawWeight);
+    if (!Number.isInteger(weight) || weight < 0 || weight > 100) return null;
+    pairs.push({ target, weight });
+  }
+
+  return {
+    kind: 'weight',
+    pairs,
+    plain,
+    json,
+  };
+}
+
 function parseSwapArgs(args) {
   let target = 'next';
   let sawTarget = false;
@@ -381,6 +440,10 @@ function parseSwapArgs(args) {
         json: json || opts.json,
         width: null,
       };
+    } else if (!sawTarget && lower === 'refresh') {
+      return parseRefreshArgs(args.slice(i + 1), { plain, json });
+    } else if (!sawTarget && (lower === 'weight' || lower === 'priority' || lower === 'wt')) {
+      return parseWeightArgs(args.slice(i + 1), { plain, json });
     } else if (!sawTarget && VALID_ALIAS_TOKEN.test(tok)) {
       target = tok;
       sawTarget = true;
@@ -443,6 +506,12 @@ export function parseInlineHookCommand(rawInput) {
     if (sub === 'swap' || sub === 'switch') {
       return parseSwapArgs(subRest);
     }
+    if (sub === 'refresh') {
+      return parseRefreshArgs(subRest);
+    }
+    if (sub === 'weight') {
+      return parseWeightArgs(subRest);
+    }
     if (sub === 'accounts') {
       const opts = parseReadOnlyFlags(subRest);
       return opts ? { kind: 'accounts', ...opts } : null;
@@ -452,6 +521,12 @@ export function parseInlineHookCommand(rawInput) {
       if (!next || next === 'ls' || next === 'status') {
         const opts = parseReadOnlyFlags(next ? subRest.slice(1) : subRest);
         return opts ? { kind: 'accounts', ...opts } : null;
+      }
+      if (next === 'refresh') {
+        return parseRefreshArgs(subRest.slice(1));
+      }
+      if (next === 'weight' || next === 'priority') {
+        return parseWeightArgs(subRest.slice(1));
       }
       return null;
     }
@@ -823,15 +898,195 @@ async function renderSwapCommand(cmd, { payload, home, env, keyring = undefined 
   }
   lines.push(color ? `\x1b[2m${nextStep}\x1b[22m` : nextStep);
   if (refreshedRows.length > 1) {
-    const rosterLine = `Specific account: ${formatRoster(refreshedRows)}  (/swap <#|prefix|alias> · /swap ls)`;
+    const rosterLine = `Specific account: ${formatRoster(refreshedRows)}  (/swap <#|prefix|alias> · /swap ls · /swap refresh)`;
     lines.push(color ? `\x1b[2m${rosterLine}\x1b[22m` : rosterLine);
   }
   return { text: lines.join('\n'), color };
 }
 
+async function renderRefreshCommand(cmd, { home, env, keyring = undefined, httpFn = undefined }) {
+  const [configMod, quotaMod, refreshMod] = await Promise.all([
+    import('./config.mjs'),
+    import('./account-quota.mjs'),
+    import('./account-refresh.mjs'),
+  ]);
+  const baseDir = configMod.configDir(home);
+  const cfg = configMod.loadConfig(configMod.configPath(home));
+  const color = shouldUseColor(cmd.plain, cfg, env);
+  const rows = quotaMod.listAccountsWithQuota({ baseDir });
+
+  if (rows.length === 0) {
+    return {
+      text: 'No saved accounts to refresh. Run "agy-bar account add" or "agy-bar account save" in your terminal first.',
+      color,
+    };
+  }
+
+  const resolvedAliases = [];
+  if (cmd.targets.length > 0) {
+    for (const rawTarget of cmd.targets) {
+      const res = quotaMod.resolveAccountTargetFromRows(rows, rawTarget);
+      if (res.ambiguous.length > 0) {
+        const choices = res.ambiguous
+          .map((r) => `[${rows.findIndex((x) => x.id === r.id) + 1}] ${r.alias}`)
+          .join(', ');
+        return {
+          text: `Ambiguous account prefix "${rawTarget}" — matches: ${choices}`,
+          color,
+        };
+      }
+      if (!res.account) {
+        const choices = rows.map((r, i) => `[${i + 1}] ${r.alias}`).join(', ');
+        return {
+          text: `Account "${rawTarget}" not found. Saved accounts: ${choices}`,
+          color,
+        };
+      }
+      resolvedAliases.push(res.account.alias);
+    }
+  }
+
+  let summary;
+  try {
+    summary = await refreshMod.refreshAccountQuotas({
+      targets: resolvedAliases,
+      baseDir,
+      home,
+      ...(keyring ? { keyring } : {}),
+      ...(httpFn ? { httpFn } : {}),
+      proxyConfig: cfg.proxy,
+      noProxy: Boolean(cmd.noProxy),
+      timeoutMs: 12_000,
+    });
+  } catch (err) {
+    return { text: `Quota refresh failed: ${err?.message || 'unknown error'}`, color };
+  }
+
+  const freshRows = quotaMod.listAccountsWithQuota({ baseDir });
+  if (cmd.json) {
+    return {
+      text: JSON.stringify(
+        {
+          refreshed: summary.refreshed,
+          failed: summary.failed,
+          proxyUsed: summary.proxyUsed,
+          accounts: freshRows.map((a) => quotaMod.sanitizeAccountForJson(a)),
+        },
+        null,
+        2,
+      ),
+      color: false,
+    };
+  }
+
+  const viaNote = summary.proxyUsed ? ' via local proxy' : '';
+  const failNote = summary.failed.length ? ` (${summary.failed.length} failed)` : '';
+  const header = color
+    ? `\x1b[32m✓\x1b[0m \x1b[1mRefreshed ${summary.refreshed.length} account(s)${viaNote}${failNote}\x1b[22m\x1b[2m (0 tokens)\x1b[22m`
+    : `✓ Refreshed ${summary.refreshed.length} account(s)${viaNote}${failNote} (0 tokens)`;
+
+  const lines = [header];
+  for (const fail of summary.failed) {
+    const tag = fail.revoked ? ' [REVOKED]' : '';
+    lines.push(
+      color
+        ? `\x1b[31m  ✗ ${fail.alias}${tag}: ${fail.error}\x1b[0m`
+        : `  ✗ ${fail.alias}${tag}: ${fail.error}`,
+    );
+  }
+  lines.push('');
+  lines.push(
+    quotaMod.formatAccountTable(freshRows, {
+      color,
+      theme: cfg.theme,
+      env: buildRenderEnv(env, color),
+    }),
+  );
+  return { text: lines.join('\n'), color };
+}
+
+async function renderWeightCommand(cmd, { home, env }) {
+  const [configMod, storeMod, quotaMod] = await Promise.all([
+    import('./config.mjs'),
+    import('./account-store.mjs'),
+    import('./account-quota.mjs'),
+  ]);
+  const baseDir = configMod.configDir(home);
+  const cfg = configMod.loadConfig(configMod.configPath(home));
+  const color = shouldUseColor(cmd.plain, cfg, env);
+  const initialRows = quotaMod.listAccountsWithQuota({ baseDir });
+
+  if (initialRows.length === 0) {
+    return {
+      text: 'No saved accounts yet. Run "agy-bar account add" or "agy-bar account save" in your terminal first.',
+      color,
+    };
+  }
+
+  // Resolve all targets against the displayed list BEFORE mutating weights (since list order changes with weight).
+  const resolvedOps = [];
+  for (const { target, weight } of cmd.pairs) {
+    const res = quotaMod.resolveAccountTargetFromRows(initialRows, target);
+    if (res.ambiguous.length > 0) {
+      const choices = res.ambiguous
+        .map((r) => `[${initialRows.findIndex((x) => x.id === r.id) + 1}] ${r.alias}`)
+        .join(', ');
+      return {
+        text: `Ambiguous account prefix "${target}" — matches: ${choices}`,
+        color,
+      };
+    }
+    if (!res.account) {
+      const choices = initialRows.map((r, i) => `[${i + 1}] ${r.alias}`).join(', ');
+      return {
+        text: `Account "${target}" not found. Saved accounts: ${choices}`,
+        color,
+      };
+    }
+    resolvedOps.push({ alias: res.account.alias, weight });
+  }
+
+  const updates = [];
+  for (const op of resolvedOps) {
+    updates.push(storeMod.setAccountWeight(op.alias, op.weight, { baseDir }));
+  }
+
+  const nextRows = quotaMod.listAccountsWithQuota({ baseDir });
+  if (cmd.json) {
+    return {
+      text: JSON.stringify(
+        {
+          updated: updates.map((u) => ({ alias: u.alias, oldWeight: u.oldWeight, newWeight: u.newWeight })),
+          accounts: nextRows.map((a) => quotaMod.sanitizeAccountForJson(a)),
+        },
+        null,
+        2,
+      ),
+      color: false,
+    };
+  }
+
+  const lines = [
+    color
+      ? '\x1b[32m✓\x1b[0m \x1b[1mUpdated account priority weights\x1b[22m\x1b[2m (0 tokens)\x1b[22m'
+      : '✓ Updated account priority weights (0 tokens)',
+    ...updates.map((u) => {
+      const note = u.newWeight === 0 ? ' (manual only)' : '';
+      return `  ${u.alias}: ${u.oldWeight} -> ${u.newWeight}${note}`;
+    }),
+    '',
+    quotaMod.formatAccountTable(nextRows, {
+      color,
+      theme: cfg.theme,
+      env: buildRenderEnv(env, color),
+    }),
+  ];
+  return { text: lines.join('\n'), color };
+}
+
 export async function handlePreInvocationPayload(
   payload,
-  { home = homedir(), platform = process.platform, env = process.env, keyring = undefined } = {},
+  { home = homedir(), platform = process.platform, env = process.env, keyring = undefined, httpFn = undefined } = {},
 ) {
   if (!payload || typeof payload !== 'object') return {};
   if (typeof payload.invocationNum === 'number' && payload.invocationNum !== 0) {
@@ -845,6 +1100,10 @@ export async function handlePreInvocationPayload(
     result = await renderStatsCommand(cmd, { home, env });
   } else if (cmd.kind === 'swap') {
     result = await renderSwapCommand(cmd, { payload, home, env, keyring });
+  } else if (cmd.kind === 'refresh') {
+    result = await renderRefreshCommand(cmd, { home, env, keyring, httpFn });
+  } else if (cmd.kind === 'weight') {
+    result = await renderWeightCommand(cmd, { home, env });
   } else if (cmd.kind === 'accounts') {
     result = await renderAccountsCommand(cmd, { home, env });
   } else if (cmd.kind === 'monitor') {

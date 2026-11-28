@@ -2,7 +2,7 @@
 
 # agy-bar
 
-**专为 Antigravity CLI (`agy`) 打造的零依赖终端状态栏、原生 6 态标签页标题、免 TUN 本地代理启动器、52 周 Token 热力图与多 CLI 监视面板**
+**专为 Antigravity CLI (`agy`) 打造的零依赖终端状态栏、原生 6 态标签页标题、TUI 零 Token `/stats` 与 `/swap`、免浏览器多账号无损续跑、免 TUN 代理启动器、52 周热力图与多 CLI 监视面板**
 
 [English](./README.md) | **简体中文** | [AI Agent 自动安装指南 (`AGENTS.md`)](./AGENTS.md) | [机器可读索引 (`llms.txt`)](./llms.txt) | [LINUX DO](https://linux.do)
 
@@ -39,8 +39,9 @@ Antigravity CLI (`agy`) 原生底栏信息有限、多开终端标签页全撞�
 | **多终端额度不同步，5h 到点卡在 `0%`** | 自动匹配 **Gemini 4（Neon / Carbon / Hydrogen / Argon）** 与 **Claude 3p** 的 `5h` / `7d` 额度池，多终端本地自动同步最新快照，5h 到点且 `7d` 有余量时显示绿色 `(ready)`。 |
 | **多开标签页全叫 `agy --dangerously-skip-per...`** | 接入官方原生 `title` 接口（兼容 macOS / Linux / Windows Terminal），实时显示 **6 种状态前缀**（`●` / `● [N]` / `?` / `✗` / `…` / `✓`）+ 自动同步首轮概括标题（含全新对话）+ 可选低 Token 随话题自动改名。 |
 | **为了代理被迫开全局 TUN 模式** | 内置**免 TUN 代理启动器**（`agy-bar run` 或按需启用可无损卸载的 7 行 `agy()` Shell Hook），自动识别系统代理与本机 Clash / Clash Verge / Surge / v2ray 端口（`7897`、`7890`、`6152`、`10809` 等）并保护本地回环 `NO_PROXY`。 |
-| **多窗口协作与历史用量无从总览** | 侧边分屏 **`agy-bar monitor`** 一屏监控所有活跃 CLI；**`agy-bar stats`** 秒级（缓存 `< 20ms`）生成 **52 周终端 Token 热力图**、连续活跃天数、CLI 与桌面端占比及缓存省钱统计。 |
-| **担心魔改封号、依赖臃肿或隐私泄露** | **`0` 第三方依赖**、零二进制篡改、零私有 API 调用、空闲刷新零子进程、`readOnly: true` 只读本地元数据（**绝不读聊天正文**），一条命令 `pricingAutoSync off` 即可彻底离线。 |
+| **多窗口协作与历史用量无从总览** | 侧边分屏 **`agy-bar monitor`** 一屏监控所有活跃 CLI（含各窗口归属 `@账号`）；**`agy-bar stats`** 秒级（缓存 `< 20ms`）生成 **52 周终端 Token 热力图**、连续活跃天数、CLI 与桌面端占比及缓存省钱统计，且支持在 `agy` TUI 内 **0 token 直接敲 `/stats`**。 |
+| **多号切换繁琐、撞限额上下文丢失** | 三端系统钥匙串**多账号免浏览器切换**、独立 PKCE 本地 OAuth 上号（不动当前活跃号、不中断运行中窗口）、按等级自动赋权（`ULTRA=80` / `PRO=60` / `FREE=20`）、失效号 `REVOKED` 自动跳过，以及 `agy` TUI 内 **0 token `/swap`**（`ls` / `refresh` / `weight` / 序号 / 前缀）+ `/exit` 精准原地续跑。 |
+| **担心魔改封号、依赖臃肿或隐私泄露** | **`0` 第三方依赖**、零二进制篡改、空闲刷新零子进程、`readOnly: true` 只读本地元数据（**绝不读聊天正文**）、一条命令 `pricingAutoSync off` 彻底离线，且实时额度刷新仅手动触发、零后台轮询。 |
 
 ---
 
@@ -60,6 +61,7 @@ CTX ▮▮▮▯▯▯▯▯ 42.6% (1.0M) │ CACHE 88%·3m42s │ TTFT 1.9s·15
 | `~/code/agy-bar` | 当前工作区路径 | 精简 `~` 路径（`dirStyle`: `short` \| `parent` \| `name`），窄分屏自动退让为项目目录名 | `dir` |
 | `(main* +142 -38)` | Git 分支、脏状态 `*` 与实时代码增删行数 | 紫色分支名、黄色 `*`、绿 `+新增` / 红 `-删除`（覆盖已追踪修改与新建文本文件，3s 缓存，干净时隐藏） | `git`, `gitDirty`, `gitDiff` |
 | `PX 7897` / `PX on` | 当前活跃代理端口徽章 | 直接从进程内存读取 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`（`0ms`、绝不暴露账号密码），直连时隐藏 | `proxy` |
+| `@work` | 当前窗口锁定的账号归属徽章 *(多账号时自动显示)* | 仅当 Vault 中保存 ≥2 个账号时显示；按窗口启动/payload 邮箱锁定归属，多开多号一眼不混 | `account` |
 | `DAY 136M/$13.2` | 今日累计 Token 与估算 API 费用 | 中性白 Token + 青蓝色美元金额，覆盖 CLI + 桌面端历史并按轮实时累加 | `todayTokens`, `todayCost` |
 | `WK 810M` / `MO 875M` / `ALL 906M` | 近 7 天、本月与历史累计总 Token | 低饱和中性色，窄终端自动分级退让（`MO` → `WK` → `ALL` → `DAY`） | `weekTokens`, `monthTokens`, `totalTokens` |
 | `Gemini 4 Neon · xhigh` | 当前模型与思考强度 | 自动去除重复括号后缀 | `model`, `effort` |
@@ -158,6 +160,25 @@ CTX ▮▮▮▯▯▯▯▯ 42.6% (1.0M) │ CACHE 88%·3m42s │ TTFT 1.9s·15
 > 在 Antigravity CLI (`agy`) 终端会话中，当用户发起明确的新任务或在长对话中切换到新话题时，静默执行一次 `agy-bar title "<4~8字中文简短主题>"` 更新终端标签页标题。
 > ```
 > *Ghostty 小贴士*：自定义标签名请优先使用 `agy-bar title "..."`，不要用 Ghostty 右键 **Change Title…**（会写入 `tabOverride` 锁死标签并屏蔽后续 `●` / `✓` 自动更新，清空留空回车即可解锁）。
+
+### 7. 免浏览器多账号切换、TUI 零 Token `/swap` 与精准无损续跑
+
+写到一半撞上 `5h` / `7d` 限额，或者手头同时管理多个 Ultra / Pro / Free 账号（支持 macOS Keychain / Linux Secret Service / Windows 凭据管理器 + 无头 0600 兜底）？
+
+- **零干扰上号与智能分级（`agy-bar account add` / `import`）**：
+  - `agy-bar account add [别名]` 默认通过本机临时 `127.0.0.1` PKCE 回调拉起浏览器授权（自动走免 TUN 本地代理换 token），**绝不清空当前活跃钥匙串、不启停 `agy`、不打断任何正在工作的终端**，授权完自动拉取最新等级与 `5h/7d` 实时额度（加 `--activate` 可顺便立即切换；无浏览器环境支持 `--token <refresh_token|json|->`；也支持 Cockpit Tools / JSON 一键 `agy-bar account import --refresh`）。
+  - 未手动改权重的账号自动按订阅等级赋权（`ULTRA = 80` / `PRO = 60` / `FREE = 20`；`0` = 仅手动切换），遇到 OAuth `invalid_grant` 失效号持久化标红 `REVOKED` 并自动踢出自动选号池。
+- **`agy` TUI 内原生 0 Token `/swap` + `/exit` 精准原地续跑**：
+  - 直接在 `agy` 对话框敲 `/` 选 `/swap`（0 token、0 模型请求）：
+    - `/swap` — 自动按当前模型池切到权重最高且 `READY` 的备用号
+    - `/swap ls`（或 `/swap ?`）— 0 token 打印带编号的账号与额度表
+    - `/swap <序号|前缀|别名>` — 按序号（`/swap 2`）、唯一前缀（`/swap cl`）或完整别名精准切号
+    - `/swap refresh` — 在 TUI 内直接拉取最新实时 `5h/7d` 额度并刷新表格
+    - `/swap weight <序号|别名> <0-100>` — 在 TUI 内直接微调账号优先级权重
+  - 每次 `/swap` 都会记录当前精确的 `conversationId`；随后敲 `/exit`（通过 `agy` Shell Hook / `agy-bar run` 启动），会自动携带本标签页的 `brain/*.md` 工件 + `git log/diff` + 脱敏对话进展原地续跑，**同仓库多开多个标签页也绝不串台**；隐式 `0%` 限额退出时还带 `[Y/n]` 确认，彻底防下班退出误重启。
+- **一站式交互选号面板 & 多窗口 `@alias` 归属**：
+  - 终端运行 `agy-bar switch` 可单键完成全部日常操作（`↑/↓` 移动、`Enter` 切号、`h` 切号并续跑、`r` 就地刷实时额度、`+`/`-` ±10 调权重）。
+  - 状态栏第一行（`@alias`）与 `agy-bar monitor`（`Acct` 列）自动标出每个窗口自身锁定的账号归属。
 
 ---
 
@@ -260,7 +281,7 @@ agy-bar config set colorMode health
 agy-bar config set tabTitle on tabTitleSource auto tabTitleMaxLen 26
 
 # 自由开关单项：
-#   hint, vim, mode, subagents, turnTimer, proxy, dir, model, effort, git, gitDirty, gitDiff,
+#   hint, vim, mode, subagents, turnTimer, proxy, account, dir, model, effort, git, gitDirty, gitDiff,
 #   context, contextBar, contextDelta, compactHint, capacity, cache, cacheTtl, ttft, speed,
 #   cost, todayCost, session, todayTokens, weekTokens, monthTokens, totalTokens,
 #   quota, quotaBar, quota5h, quotaWeekly, reset
@@ -326,7 +347,7 @@ eval "$(agy-bar uninstall --remove-skill --purge --print-cleanup)"
 ## 本地开发
 
 ```sh
-npm test            # 运行内置单元测试（104 项，macOS / Linux / Windows × Node 20/22/24 三端 CI）
+npm test            # 运行内置单元测试（117 项，macOS / Linux / Windows × Node 20/22/24 三端 CI）
 npm run preview     # 终端实时预览
 npm run preview:svg # 重新生成 assets/ 下全部 5 张展示 SVG
 npm run stats       # 查看本机统计

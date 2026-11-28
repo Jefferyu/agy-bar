@@ -94,13 +94,43 @@ test('parseInlineHookCommand matches structured read-only commands and passes na
   assert.equal(parseInlineHookCommand('/swap #2')?.target, '#2');
   assert.equal(parseInlineHookCommand('/swap ls extra words'), null);
 
-  // Natural language, write actions, unknown flags, and multi-line inputs must NOT be intercepted.
+  assert.deepEqual(parseInlineHookCommand('/swap refresh'), {
+    kind: 'refresh',
+    targets: [],
+    noProxy: false,
+    plain: false,
+    json: false,
+  });
+  assert.deepEqual(parseInlineHookCommand('/swap refresh 1 cl --no-proxy'), {
+    kind: 'refresh',
+    targets: ['1', 'cl'],
+    noProxy: true,
+    plain: false,
+    json: false,
+  });
+  assert.deepEqual(parseInlineHookCommand('/swap weight 1 90 alt1 0'), {
+    kind: 'weight',
+    pairs: [
+      { target: '1', weight: 90 },
+      { target: 'alt1', weight: 0 },
+    ],
+    plain: false,
+    json: false,
+  });
+  assert.equal(parseInlineHookCommand('/agy-bar refresh')?.kind, 'refresh');
+  assert.equal(parseInlineHookCommand('/agy-bar account refresh')?.kind, 'refresh');
+  assert.equal(parseInlineHookCommand('/agy-bar account weight 2 75')?.kind, 'weight');
+  assert.equal(parseInlineHookCommand('/swap refresh 为什么失败了'), null);
+  assert.equal(parseInlineHookCommand('/swap weight 1 150'), null);
+  assert.equal(parseInlineHookCommand('/swap weight 怎么设置最合适'), null);
+
+  // Natural language, sensitive write actions, unknown flags, and multi-line inputs must NOT be intercepted.
   assert.equal(parseInlineHookCommand('/swap which account has the most quota?'), null);
   assert.equal(parseInlineHookCommand('/swap 哪个号额度还有剩'), null);
   assert.equal(parseInlineHookCommand('/stats why did cost spike today?'), null);
   assert.equal(parseInlineHookCommand('/stats 帮我分析下今天消耗'), null);
   assert.equal(parseInlineHookCommand('/agy-bar 帮我切换成 nord 主题'), null);
-  assert.equal(parseInlineHookCommand('/agy-bar account refresh'), null);
+  assert.equal(parseInlineHookCommand('/agy-bar account add'), null);
   assert.equal(parseInlineHookCommand('/agy-bar account save main'), null);
   assert.equal(parseInlineHookCommand('/stats --unknown-flag'), null);
   assert.equal(parseInlineHookCommand('/stats 99d'), null);
@@ -429,6 +459,47 @@ test('handlePreInvocationPayload executes zero-token /swap and stages exact-sess
     );
     assert.ok(lsRes.injectSteps[0].errorMessage.userMessage.includes('agy-bar accounts'));
     assert.ok(lsRes.injectSteps[0].errorMessage.userMessage.includes('acctA'));
+
+    // /swap weight updates priority weights by index or alias with 0 tokens.
+    const wtRes = await handlePreInvocationPayload(
+      { invocationNum: 0, lastUserInput: '/swap weight 1 95 2 0 --plain' },
+      { home: fakeHome, env: {}, keyring: memKeyring },
+    );
+    const wtMsg = wtRes.injectSteps[0].errorMessage.userMessage;
+    assert.ok(wtMsg.includes('Updated account priority weights (0 tokens)'));
+    assert.ok(wtMsg.includes('-> 95'));
+    assert.ok(wtMsg.includes('-> 0 (manual only)'));
+
+    // /swap refresh runs live quota refresh via injected httpFn with 0 tokens.
+    const mockHttp = async (url) => {
+      if (url.endsWith(':loadCodeAssist')) {
+        return { status: 200, json: { cloudaicompanionProject: 'proj-swap', paidTier: { id: 'g1-ultra-tier' } } };
+      }
+      if (url.endsWith(':retrieveUserQuotaSummary')) {
+        return {
+          status: 200,
+          json: {
+            groups: [
+              {
+                buckets: [
+                  { bucketId: 'gemini-5h', remainingFraction: 0.77, resetTime: '2026-12-01T05:00:00Z' },
+                  { bucketId: '3p-5h', remainingFraction: 0.88, resetTime: '2026-12-01T05:00:00Z' },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+    const refRes = await handlePreInvocationPayload(
+      { invocationNum: 0, lastUserInput: '/swap refresh 1 --no-proxy --plain' },
+      { home: fakeHome, env: {}, keyring: memKeyring, httpFn: mockHttp },
+    );
+    const refMsg = refRes.injectSteps[0].errorMessage.userMessage;
+    assert.ok(refMsg.includes('Refreshed 1 account(s) (0 tokens)'));
+    assert.ok(refMsg.includes('77%'));
+    assert.ok(refMsg.includes('88%'));
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

@@ -2,7 +2,7 @@
 
 # agy-bar
 
-**Zero-dependency statusline HUD, native 6-state tab titles, no-TUN local proxy launcher, 52-week token heatmap & multi-CLI monitor for Antigravity CLI (`agy`)**
+**Zero-dependency statusline HUD, native 6-state tab titles, zero-token `/stats` & `/swap` TUI commands, browser-free multi-account vault & lossless handoff, no-TUN proxy launcher, 52-week heatmap & multi-CLI monitor for Antigravity CLI (`agy`)**
 
 **English** | [简体中文](./README.zh-CN.md) | [AI Agent Install Guide (`AGENTS.md`)](./AGENTS.md) | [Machine-Readable Index (`llms.txt`)](./llms.txt) | [LINUX DO](https://linux.do)
 
@@ -39,8 +39,9 @@ Antigravity CLI (`agy`) ships with a minimal default footer and identical tab ti
 | **Quota drift across multiple terminals** | Auto-matches **Gemini 4 (Neon / Carbon / Hydrogen / Argon)** & **Claude 3p** `5h` / `7d` pools, syncs the freshest quota snapshot locally across open terminals, and turns expired 5h resets green `(ready)` when `7d` still has headroom. |
 | **Identical `agy --dangerously-skip-per...` tabs** | Uses AGY's official native `title` hook (`macOS / Linux / Windows Terminal`) to display **6 live state icons** (`●`, `● [N]`, `?`, `✗`, `…`, `✓`) + auto-resolved conversation summary titles (even on brand-new sessions) + optional low-token topic tracking. |
 | **Forced to enable global TUN mode for proxy** | Built-in **no-TUN proxy launcher** (`agy-bar run` or opt-in 7-line `agy()` shell hook) auto-detects macOS/Windows system proxies and local Clash / Clash Verge / Surge / v2ray ports (`7897`, `7890`, `6152`, `10809`, …) with loopback-safe `NO_PROXY`. |
-| **No visibility across parallel CLI sessions or history** | Side-pane **`agy-bar monitor`** tracks every active terminal live; **`agy-bar stats`** renders a **52-week true-color token heatmap**, active streaks, CLI vs Desktop split, and estimated API cost + cache savings in `< 20ms` cached. |
-| **Fear of breakage, bloat, or privacy leaks** | **`0` npm dependencies**, zero binary patching, zero private API calls, zero-subprocess idle refreshes, `readOnly: true` SQLite metadata scans (**never reads prompts or replies**), and strict offline mode via `pricingAutoSync off`. |
+| **No visibility across parallel CLI sessions or history** | Side-pane **`agy-bar monitor`** tracks every active terminal live (including per-window `@alias` accounts); **`agy-bar stats`** renders a **52-week true-color token heatmap**, active streaks, CLI vs Desktop split, and estimated API cost + cache savings in `< 20ms` cached — plus **zero-token `/stats`** directly inside `agy` TUI. |
+| **Painful multi-account switching & losing context at `0%`** | Browser-free **multi-account OS keyring vault** (`macOS / Linux / Windows`), standalone PKCE OAuth `account add` (never wipes active Keychain), tier-aware weights (`ULTRA=80`, `PRO=60`, `FREE=20`), `REVOKED` auto-skip, **`/swap`** zero-token switching inside `agy` TUI (`ls` / `refresh` / `weight` / `#` / prefix), and exact-session lossless handoff on `/exit`. |
+| **Fear of breakage, bloat, or privacy leaks** | **`0` npm dependencies**, zero binary patching, zero-subprocess idle refreshes, `readOnly: true` SQLite metadata scans (**never reads prompts or replies**), strict offline mode via `pricingAutoSync off`, and opt-in-only live quota refresh. |
 
 ---
 
@@ -60,6 +61,7 @@ CTX ▮▮▮▯▯▯▯▯ 42.6% (1.0M) │ CACHE 88%·3m42s │ TTFT 1.9s·15
 | `~/code/agy-bar` | Active workspace directory | Home-abbreviated (`dirStyle`: `short` \| `parent` \| `name`), compacts to folder name on narrow panes | `dir` |
 | `(main* +142 -38)` | Git branch, dirty `*` & live diff lines | Purple branch, amber `*` when dirty, green `+added` / red `-removed` (tracked + untracked text files, 3s cache, hidden when clean) | `git`, `gitDirty`, `gitDiff` |
 | `PX 7897` / `PX on` | Active proxy port micro-badge | Reads `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` from process memory (`0ms`, no credentials shown); hidden when running direct | `proxy` |
+| `@work` | Session-locked account badge *(multi-account)* | Auto-shown when ≥2 accounts are saved in vault; locked per `agy` window via payload email / session start so multi-window multi-account tabs never mix up | `account` |
 | `DAY 136M/$13.2` | Today's total tokens & estimated API cost | Neutral white tokens + cyan USD across CLI & Desktop history, live-incremented every turn | `todayTokens`, `todayCost` |
 | `WK 810M` / `MO 875M` / `ALL 906M` | Rolling 7-day, calendar month & all-time tokens | Calm neutral palette; sheds gracefully (`MO` → `WK` → `ALL` → `DAY`) on narrow split panes | `weekTokens`, `monthTokens`, `totalTokens` |
 | `Gemini 4 Neon · xhigh` | Active model & reasoning effort | Strips duplicate effort suffix automatically | `model`, `effort` |
@@ -158,6 +160,26 @@ Replaces identical `agy --dangerously-skip-permissions` tabs across Ghostty, iTe
 > In Antigravity CLI (`agy`) sessions, when starting a clear task or switching to a new topic in a long session, silently run `agy-bar title "<4-8 word concise topic>"` once to keep the terminal tab title up to date.
 > ```
 > *Ghostty tip*: prefer `agy-bar title "..."` over right-clicking **Change Title…** in Ghostty, which sets a manual `tabOverride` and blocks dynamic `●` / `✓` updates until cleared.
+
+### 7. Browser-Free Multi-Account Vault, Zero-Token `/swap` & Seamless Handoff
+
+Hit a `5h` or `7d` cap mid-task, or juggling Ultra / Pro / Free accounts across macOS, Linux, and Windows?
+
+- **Zero-Disruption Onboarding (`agy-bar account add` / `import`)**:
+  - `agy-bar account add [alias]` runs a standalone local `127.0.0.1` PKCE OAuth flow through your no-TUN proxy — **never clears your active OS Keychain or interrupts running `agy` tabs**, keeps your active account intact (pass `--activate` to switch immediately), and auto-fetches live tier + `5h/7d` quotas. Also supports headless `--token <refresh_token|json|->`, one-command Cockpit Tools / JSON `agy-bar account import --refresh`, and `--via-agy` fallback.
+  - Untouched accounts automatically get sensible tier priority weights (`ULTRA = 80`, `PRO = 60`, `FREE = 20`; `0` = manual-only); revoked tokens (`invalid_grant`) are persisted as `REVOKED` and automatically excluded from auto-selection.
+- **Zero-Token In-TUI `/swap` + Exact-Session Handoff**:
+  - Right inside `agy` CLI TUI (0 tokens, native `/` menu):
+    - `/swap` — switch to the highest-weight `READY` backup account for the current model family
+    - `/swap ls` (or `/swap ?`) — inspect the numbered account table inline
+    - `/swap <#|prefix|alias>` — switch directly by list number (`/swap 2`), unique prefix (`/swap cl`), or alias
+    - `/swap refresh` — live-refresh `5h/7d` quotas & tiers over your local proxy inline
+    - `/swap weight <#|alias> <0-100>` — adjust priority weights inline
+  - Every `/swap` stages a one-shot exact-session `conversationId` handoff marker: type `/exit` and `agy-bar` immediately resumes **that exact tab's task** (combining `brain/*.md` artifacts, `git log/diff`, and redacted transcript) on the new account — even with multiple tabs open in the same repo.
+  - Optional `autoHandoff` (when exiting at `0%` without `/swap`) prompts `[Y/n]` so quitting at the end of the day never accidentally relaunches `agy`.
+- **One-Stop Interactive Terminal Picker & Multi-Window `@alias`**:
+  - Run `agy-bar switch` in your shell for a single-key interactive control panel (`↑/↓` navigate, `Enter` switch, `h` switch + handoff, `r` live refresh, `+`/`-` ±10 weight).
+  - Both statusline Line 1 (`@alias`) and `agy-bar monitor` (`Acct` column) lock each window to its own owning account.
 
 ---
 
@@ -260,7 +282,7 @@ agy-bar config set colorMode health
 agy-bar config set tabTitle on tabTitleSource auto tabTitleMaxLen 26
 
 # Toggle any individual item on or off:
-#   hint, vim, mode, subagents, turnTimer, proxy, dir, model, effort, git, gitDirty, gitDiff,
+#   hint, vim, mode, subagents, turnTimer, proxy, account, dir, model, effort, git, gitDirty, gitDiff,
 #   context, contextBar, contextDelta, compactHint, capacity, cache, cacheTtl, ttft, speed,
 #   cost, todayCost, session, todayTokens, weekTokens, monthTokens, totalTokens,
 #   quota, quotaBar, quota5h, quotaWeekly, reset
@@ -326,7 +348,7 @@ eval "$(agy-bar uninstall --remove-skill --purge --print-cleanup)"
 ## Development
 
 ```sh
-npm test            # Cross-platform Node.js built-in test suite (104 tests, 9-job CI matrix)
+npm test            # Cross-platform Node.js built-in test suite (117 tests, 9-job CI matrix)
 npm run preview     # Render live terminal preview
 npm run preview:svg # Regenerate all 5 showcase SVGs in assets/
 npm run stats       # Show local usage stats

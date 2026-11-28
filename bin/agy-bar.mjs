@@ -798,7 +798,7 @@ function handleHookCommand(args) {
             swapSkillInstalled,
             supportedCommands: [
               '/stats [today|7d|30d|all]',
-              '/swap [alias|next]',
+              '/swap [alias|#|prefix|next|ls|refresh|weight]',
               '/agy-bar stats',
               '/agy-bar accounts',
               '/agy-bar monitor',
@@ -823,7 +823,7 @@ function handleHookCommand(args) {
     console.log(`/stats skill:   ${statsSkillInstalled ? statsSkill : 'not installed'}`);
     console.log(`/swap skill:    ${swapSkillInstalled ? swapSkill : 'not installed'}`);
     console.log('Zero-token TUI: /stats [today|7d|30d|all] [--palette green|cyan|amber] [--52w]');
-    console.log('                /swap [alias|next] [--family gemini|claude]  (stages exact /exit handoff)');
+    console.log('                /swap [alias|#|prefix|next] · /swap ls · /swap refresh · /swap weight <#> <0-100>');
     console.log('                /agy-bar stats · /agy-bar accounts · /agy-bar monitor · /agy-bar doctor');
     console.log('                (Natural-language follow-ups like "/stats why did cost spike?" still go to the model.)');
     return;

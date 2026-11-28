@@ -2,6 +2,16 @@
 
 All notable changes to **agy-bar** are documented here.
 
+## [1.5.1] - 2026-11-28
+
+### Added & Improved
+- **Zero-Token `/swap refresh` & `/swap weight` Inline Commands (`src/tui-hook.mjs`, `skills/swap/SKILL.md`, `bin/agy-bar.mjs`)**:
+  - Added `/swap refresh [aliases|#...]` (also `/agy-bar refresh` / `/agy-bar account refresh`) to fetch fresh live 5h/7d quotas & tiers directly inside `agy` CLI TUI with **0 tokens** and render the updated numbered account table immediately.
+  - Added `/swap weight <alias|#|prefix> <0-100> [...]` (also `/agy-bar weight` / `/agy-bar account weight`) to tune account priority weights inline with **0 tokens** (resolving `#` indices before weight re-sorting).
+  - Bumped the managed `PreInvocation` hook timeout in `~/.gemini/config/hooks.json` from `10s` to `25s` so multi-account `/swap refresh` completes comfortably over local proxies.
+- **Documentation (`README.md`, `README.zh-CN.md`, `skills/swap/SKILL.md`, `skills/agy-bar/SKILL.md`)**:
+  - Expanded both English and Chinese READMEs with a dedicated Multi-Account Switching, Zero-Token `/stats` + `/swap`, Standalone OAuth Onboarding, and `@alias` Multi-Window HUD showcase.
+
 ## [1.5.0] - 2026-11-28
 
 ### Added & Improved
