@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { sanitizeText } from './ansi.mjs';
@@ -113,6 +113,79 @@ export function extractBrainArtifactsSummary(
 
 export function latestHandoffFilePath(baseDir = configDir(homedir())) {
   return join(baseDir, 'handoffs', 'latest.md');
+}
+
+export function pendingHandoffFilePath(baseDir = configDir(homedir())) {
+  return join(baseDir, 'handoffs', 'pending.json');
+}
+
+export function writePendingHandoff(
+  {
+    conversationId = null,
+    cwd = process.cwd(),
+    fromAlias = null,
+    toAlias = null,
+    toId = null,
+    family = 'auto',
+    createdAt = Date.now(),
+  } = {},
+  { baseDir = configDir(homedir()) } = {},
+) {
+  const filePath = pendingHandoffFilePath(baseDir);
+  const record = {
+    version: 1,
+    conversationId: typeof conversationId === 'string' && conversationId.trim() ? conversationId.trim() : null,
+    cwd: typeof cwd === 'string' && cwd.trim() ? resolve(cwd) : null,
+    fromAlias: fromAlias || null,
+    toAlias: toAlias || null,
+    toId: toId || null,
+    family: family || 'auto',
+    createdAt: Number(createdAt) || Date.now(),
+  };
+  writeFileAtomic(filePath, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
+  return { path: filePath, record };
+}
+
+export function readPendingHandoff({
+  baseDir = configDir(homedir()),
+  cwd = null,
+  maxAgeMs = 15 * 60 * 1000,
+  now = Date.now(),
+  platform = process.platform,
+} = {}) {
+  const filePath = pendingHandoffFilePath(baseDir);
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    const createdAt = Number(parsed.createdAt || 0);
+    if (!Number.isFinite(createdAt) || now - createdAt > maxAgeMs || createdAt > now + 60_000) {
+      return null;
+    }
+    if (cwd && parsed.cwd && normalizePathForCompare(cwd, platform) !== normalizePathForCompare(parsed.cwd, platform)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function consumePendingHandoff({
+  baseDir = configDir(homedir()),
+  cwd = null,
+  maxAgeMs = 15 * 60 * 1000,
+  now = Date.now(),
+  platform = process.platform,
+} = {}) {
+  const pending = readPendingHandoff({ baseDir, cwd, maxAgeMs, now, platform });
+  if (!pending) return null;
+  try {
+    rmSync(pendingHandoffFilePath(baseDir), { force: true });
+  } catch {
+    // Non-fatal cleanup error.
+  }
+  return pending;
 }
 
 export function findLatestConversationForCwd(
@@ -386,18 +459,32 @@ export function prepareHandoff({
   cwd = process.cwd(),
   home = homedir(),
   baseDir = configDir(homedir()),
+  conversationId = null,
+  title = null,
   fromAlias = null,
   targetAlias = null,
   execFile = execFileSync,
 } = {}) {
-  const conv = findLatestConversationForCwd(cwd, { home, baseDir });
-  const transcriptDigest = conv.conversationId ? extractTranscriptDigest(conv.conversationId, { home }) : null;
-  const artifacts = conv.conversationId ? extractBrainArtifactsSummary(conv.conversationId, { home }) : [];
+  const explicitId = typeof conversationId === 'string' && conversationId.trim() ? conversationId.trim() : null;
+  let resolvedId = explicitId;
+  let resolvedTitle = title || null;
+  if (!resolvedId) {
+    const conv = findLatestConversationForCwd(cwd, { home, baseDir });
+    resolvedId = conv.conversationId;
+    if (!resolvedTitle) resolvedTitle = conv.title;
+  } else if (!resolvedTitle) {
+    const sessions = listSessions({ baseDir });
+    const match = sessions.find((s) => s?.sessionId === resolvedId);
+    if (match) resolvedTitle = match.customTitle || match.conversationTitle || null;
+  }
+
+  const transcriptDigest = resolvedId ? extractTranscriptDigest(resolvedId, { home }) : null;
+  const artifacts = resolvedId ? extractBrainArtifactsSummary(resolvedId, { home }) : [];
   const gitSnapshot = collectGitHandoffSnapshot(cwd, { execFile });
   const prompt = buildHandoffPrompt({
     cwd,
-    conversationId: conv.conversationId,
-    title: conv.title,
+    conversationId: resolvedId,
+    title: resolvedTitle,
     transcriptDigest,
     artifacts,
     gitSnapshot,
@@ -415,8 +502,8 @@ export function prepareHandoff({
   return {
     prompt,
     savedPath,
-    conversationId: conv.conversationId,
-    title: conv.title,
+    conversationId: resolvedId,
+    title: resolvedTitle,
     hasTranscript: Boolean(transcriptDigest),
     artifactCount: artifacts.length,
     hasGit: Boolean(gitSnapshot),

@@ -24,7 +24,7 @@ If a user asks you to install **agy-bar** into their Antigravity CLI (`agy`), fo
    ```
    - Zero third-party dependencies: do **not** run `npm install`.
    - Non-interactive `install` leaves `~/.zshrc` untouched by default unless `--proxy-hook` is passed (or an existing managed hook is already present).
-   - Installs the statusline runtime, official native AGY `title` hook (preserving any existing custom `settings.json.title`; pass `--no-title` to opt out), zero-token inline `/stats` `PreInvocation` hook (`~/.gemini/config/hooks.json`, preserving any existing hooks; pass `--no-tui-hook` to opt out), global `~/.local/bin/agy-bar` command, and companion `/agy-bar` + `/stats` skills by default. Pass `--no-skill` only if the user explicitly opts out or if an unrelated `agy-bar` skill already exists (never overwrite unrelated skills).
+   - Installs the statusline runtime, official native AGY `title` hook (preserving any existing custom `settings.json.title`; pass `--no-title` to opt out), zero-token inline `/stats` + `/swap` `PreInvocation` hook (`~/.gemini/config/hooks.json`, preserving any existing hooks; pass `--no-tui-hook` to opt out), global `~/.local/bin/agy-bar` command, and companion `/agy-bar`, `/stats`, and `/swap` skills by default. Pass `--no-skill` only if the user explicitly opts out or if an unrelated `agy-bar` skill already exists (never overwrite unrelated skills).
 
 4. **Strict safety boundaries**
    - Never modify `agy-bar` source files, Antigravity binaries, or unrelated fields in `~/.gemini/antigravity-cli/settings.json`.

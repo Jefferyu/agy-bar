@@ -167,9 +167,12 @@ export function renderMonitorFrame(
     return lines.join('\n');
   }
 
+  const showAccountCol = sessions.some((s) => Boolean(s.accountAlias));
+  const wsWidth = showAccountCol ? 19 : 22;
+  const acctHeader = showAccountCol ? `${padRight('Acct', 11)} ` : '';
   lines.push(
     fg(
-      `${padRight('State', 10)} ${padRight('Workspace / Branch', 22)} ${padRight('Model', 17)} ${padRight('Context', 14)} ${padRight('Cache / TTL', 12)} ${padLeft('TTFT', 6)} ${padLeft('Speed', 7)} ${padLeft('Cost', 7)}`,
+      `${padRight('State', 10)} ${acctHeader}${padRight('Workspace / Branch', wsWidth)} ${padRight('Model', 17)} ${padRight('Context', 14)} ${padRight('Cache / TTL', 12)} ${padLeft('TTFT', 6)} ${padLeft('Speed', 7)} ${padLeft('Cost', 7)}`,
       p.muted,
       useColor,
     ),
@@ -181,9 +184,12 @@ export function renderMonitorFrame(
     const state = describeMonitorState(s, p, useColor);
     const stateLabel = padRight(state.label, 8);
     const styledState = state.strong ? bold(fg(stateLabel, state.tone, useColor), useColor) : fg(stateLabel, state.tone, useColor);
+    const acctCell = showAccountCol
+      ? `${fg(padRight(s.accountAlias ? `@${s.accountAlias}` : '--', 11), s.accountAlias ? p.accent : p.muted, useColor)} `
+      : '';
     const ws = s.workspaceName || s.sessionId.slice(0, 10);
     const branchPart = s.branch ? `:${s.branch}${s.dirty ? '*' : ''}` : '';
-    const wsCell = padRight(`${ws}${branchPart}`, 22);
+    const wsCell = padRight(`${ws}${branchPart}`, wsWidth);
     const modelCell = padRight(s.model || '--', 17);
 
     const pct = typeof s.usedPct === 'number' ? s.usedPct : null;
@@ -207,6 +213,7 @@ export function renderMonitorFrame(
 
     lines.push(
       `${state.dot} ${styledState} ` +
+        acctCell +
         `${fg(wsCell, p.branch, useColor)} ` +
         `${fg(modelCell, p.text, useColor)} ` +
         `${ctxBar} ${fg(ctxText, ctxTone, useColor)}   ` +

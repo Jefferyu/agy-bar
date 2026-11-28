@@ -21,13 +21,13 @@ agy-bar <command>   # installed at ~/.local/bin/agy-bar (or: node ~/.gemini/conf
 | Launch `agy` via local proxy (no TUN) | Plain `agy [args...]` (via shell hook) or `agy-bar run [agy args...]` |
 | Auto-detect / set / check no-TUN proxy | `agy-bar proxy auto` / `agy-bar proxy set http://127.0.0.1:7897` / `agy-bar proxy status` |
 | Manage shell hook / toggle / exports | `agy-bar proxy hook\|unhook` / `agy-bar proxy on\|off` / `agy-bar proxy env` |
-| Save / add / list multi-account logins | `agy-bar account save [alias]` / `agy-bar account add [alias]` / `agy-bar account ls [--refresh] [--json]` |
-| Actively refresh live quotas (all or 1) | `agy-bar account refresh [aliases...] [--proxy <url>] [--no-proxy]` (manual opt-in, no background polling) |
-| Import from Cockpit Tools or JSON file | `agy-bar account import [path] [--dry-run] [--include-disabled]` |
-| Switch accounts (browser-free) | `agy-bar switch <alias\|next> [--family auto\|gemini\|claude]` (user TTY only: omit alias for picker, or add `--handoff`) |
-| Workspace context handoff | `agy-bar handoff --print` (or user TTY: `agy-bar handoff` to launch fresh `agy -i`) |
+| Save / add / list multi-account logins | `agy-bar account save [alias] [--refresh]` / `agy-bar account add [alias] [--token <rt>] [--activate]` / `agy-bar account ls [--refresh] [--json]` |
+| Actively refresh live quotas (all or 1) | `agy-bar account refresh [aliases...] [--proxy <url>] [--no-proxy]` (manual opt-in, marks revoked tokens) |
+| Import from Cockpit Tools or JSON file | `agy-bar account import [path] [--refresh] [--dry-run] [--include-disabled]` |
+| Switch accounts (browser-free) | `agy-bar switch [alias\|next] [--family auto\|gemini\|claude] [--refresh]` (interactive picker: `h` handoff, `r` refresh, `+/-` weight; or zero-token `/swap` in `agy` TUI) |
+| Workspace context handoff | `agy-bar handoff --print` (or user TTY: `agy-bar handoff`; or zero-token `/swap` then `/exit` for exact-session resume) |
 | Rename / remove / encrypted backup | `agy-bar account rename <old> <new>` / `agy-bar account rm <alias>` / `agy-bar account backup\|restore <file>` |
-| Set account priority weight (0–100) | `agy-bar account weight <alias> <0-100> [<alias2> <w2>...]` (higher = preferred first; `0` = manual only) |
+| Set account priority weight (0–100) | `agy-bar account weight <alias> <0-100> [<alias2> <w2>...]` (tier defaults: `ULTRA=80`, `PRO=60`, `FREE=20`; `0` = manual only) |
 | Set concise tab title (~10 tokens) | `agy-bar title "<4-8 char concise topic>"` |
 | Clear custom tab title | `agy-bar title --clear` |
 | Configure tab title sync | `agy-bar config set tabTitle on\|off tabTitleSource auto\|title\|dir\|title+dir` |
@@ -38,7 +38,7 @@ agy-bar <command>   # installed at ~/.local/bin/agy-bar (or: node ~/.gemini/conf
 | Tune alerts, timing, or pricing sync | `agy-bar config set ttftWarnSec 8 ttftDangerSec 15 dbTiming on pricingAutoSync on\|off` |
 | Configure auto-switch & auto-handoff | `agy-bar config set swapHint on\|off autoSwitchOnLimit on\|off autoHandoff on\|off` |
 | Full-history token heatmap & stats | `agy-bar stats [today\|7d\|30d\|all] [--source all\|cli\|desktop\|ledger] [--palette purple\|green\|cyan\|amber] [--52w]` |
-| Zero-token inline `/stats` TUI hook | `agy-bar hook status\|install\|on\|off\|uninstall` (inside `agy`: type `/stats`, `/agy-bar stats`, `/agy-bar accounts`, `/agy-bar monitor`, `/agy-bar doctor`) |
+| Zero-token inline `/stats` & `/swap` TUI hook | `agy-bar hook status\|install\|on\|off\|uninstall` (inside `agy`: type `/stats`, `/swap [alias\|next]`, `/agy-bar accounts`, `/agy-bar monitor`, `/agy-bar doctor`) |
 | Inspect, sync, or override model pricing | `agy-bar pricing show` / `agy-bar pricing sync` / `agy-bar pricing set <model> <in> <out> [cacheRead]` |
 | Multi-CLI live monitor | `agy-bar monitor [--once]` |
 | Redacted payload debug | `agy-bar debug --capture` then `agy-bar debug` |
@@ -47,7 +47,7 @@ agy-bar <command>   # installed at ~/.local/bin/agy-bar (or: node ~/.gemini/conf
 
 ## Toggleable Items
 
-`hint`, `vim`, `mode`, `subagents`, `turnTimer`, `proxy`, `dir`, `model`, `effort`, `git`, `gitDirty`, `gitDiff`, `context`, `contextBar`, `contextDelta`, `compactHint`, `capacity`, `cache`, `cacheTtl`, `ttft`, `speed`, `cost`, `todayCost`, `session`, `todayTokens`, `weekTokens`, `monthTokens`, `totalTokens`, `quota`, `quotaBar`, `quota5h`, `quotaWeekly`, `reset`
+`hint`, `vim`, `mode`, `subagents`, `turnTimer`, `proxy`, `account`, `dir`, `model`, `effort`, `git`, `gitDirty`, `gitDiff`, `context`, `contextBar`, `contextDelta`, `compactHint`, `capacity`, `cache`, `cacheTtl`, `ttft`, `speed`, `cost`, `todayCost`, `session`, `todayTokens`, `weekTokens`, `monthTokens`, `totalTokens`, `quota`, `quotaBar`, `quota5h`, `quotaWeekly`, `reset`
 
 ## Workflow
 

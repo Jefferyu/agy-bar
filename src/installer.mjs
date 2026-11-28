@@ -8,7 +8,15 @@ import { SAMPLE_PAYLOADS } from './preview.mjs';
 import { redactProxyUrl } from './proxy.mjs';
 import { renderStatusline } from './render.mjs';
 import { inspectShellHook, installShellHook, uninstallShellHook } from './shell-hook.mjs';
-import { installSkill, installStatsSkill, targetSkillPath, targetStatsSkillPath, uninstallSkill } from './skill.mjs';
+import {
+  installSkill,
+  installStatsSkill,
+  installSwapSkill,
+  targetSkillPath,
+  targetStatsSkillPath,
+  targetSwapSkillPath,
+  uninstallSkill,
+} from './skill.mjs';
 import { inspectTuiHook, installedTuiHookScriptPath, installTuiHook, uninstallTuiHook } from './tui-hook.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -163,6 +171,12 @@ function copyRuntimeFiles(sourceRoot, destAppDir, platform = process.platform) {
     mkdirSync(join(destAppDir, 'skills', 'stats'), { recursive: true });
     copyFileSync(statsSkillSource, join(destAppDir, 'skills', 'stats', 'SKILL.md'));
   }
+
+  const swapSkillSource = join(sourceRoot, 'skills', 'swap', 'SKILL.md');
+  if (existsSync(swapSkillSource)) {
+    mkdirSync(join(destAppDir, 'skills', 'swap'), { recursive: true });
+    copyFileSync(swapSkillSource, join(destAppDir, 'skills', 'swap', 'SKILL.md'));
+  }
 }
 
 export function installAgyBar({
@@ -184,6 +198,8 @@ export function installAgyBar({
   let skillDest = null;
   let statsSkillPath = null;
   let statsSkillWarning = null;
+  let swapSkillPath = null;
+  let swapSkillWarning = null;
   if (withSkill) {
     const skillSource = join(sourceRoot, 'skills', 'agy-bar', 'SKILL.md');
     if (existsSync(skillSource)) {
@@ -194,6 +210,12 @@ export function installAgyBar({
       const statsRes = installStatsSkill({ home, sourcePath: statsSkillSource });
       statsSkillPath = statsRes.path;
       statsSkillWarning = statsRes.warning;
+    }
+    const swapSkillSource = join(sourceRoot, 'skills', 'swap', 'SKILL.md');
+    if (existsSync(swapSkillSource)) {
+      const swapRes = installSwapSkill({ home, sourcePath: swapSkillSource });
+      swapSkillPath = swapRes.path;
+      swapSkillWarning = swapRes.warning;
     }
   }
 
@@ -331,6 +353,8 @@ export function installAgyBar({
     skillPath: skillDest,
     statsSkillPath,
     statsSkillWarning,
+    swapSkillPath,
+    swapSkillWarning,
     command,
     config: savedConfig,
   };
@@ -552,12 +576,14 @@ export function runDoctor({ home = homedir(), platform = process.platform, env =
 
   const skillInstalled = existsSync(skillPath);
   const statsSkillInstalled = existsSync(targetStatsSkillPath(home));
+  const swapSkillInstalled = existsSync(targetSwapSkillPath(home));
+  const extraSkills = [statsSkillInstalled ? '/stats' : null, swapSkillInstalled ? '/swap' : null].filter(Boolean);
   checks.push({
     name: 'Companion /agy-bar skill',
     ok: skillInstalled,
     optional: true,
     detail: skillInstalled
-      ? `${skillPath}${statsSkillInstalled ? ' (+ /stats skill)' : ''}`
+      ? `${skillPath}${extraSkills.length ? ` (+ ${extraSkills.join(', ')})` : ''}`
       : 'Not installed (optional)',
   });
 
@@ -565,18 +591,18 @@ export function runDoctor({ home = homedir(), platform = process.platform, env =
   const tuiHookScriptExists = existsSync(installedTuiHookScriptPath(home));
   const tuiHookActive = Boolean(tuiHookInfo.enabled && tuiHookScriptExists);
   checks.push({
-    name: 'Zero-token TUI hook (/stats)',
+    name: 'Zero-token TUI hook (/stats, /swap)',
     ok: tuiHookActive,
     optional: true,
     detail: tuiHookInfo.parseError
       ? `Failed to parse ${tuiHookInfo.path}: ${tuiHookInfo.parseError}`
       : tuiHookActive
-        ? `${tuiHookInfo.path} (agy-bar-tui active${statsSkillInstalled ? ' · /stats ready' : ''} — 0-token inline stats)`
+        ? `${tuiHookInfo.path} (agy-bar-tui active${extraSkills.length ? ` · ${extraSkills.join(' + ')} ready` : ''} — 0-token inline commands)`
         : tuiHookInfo.installed && !tuiHookInfo.enabled
           ? `${tuiHookInfo.path} (disabled — run "agy-bar hook on" to re-enable)`
           : tuiHookInfo.installed && !tuiHookScriptExists
             ? `${tuiHookInfo.path} configured, but runtime script is missing (re-run "agy-bar install")`
-            : 'Not installed (optional — run "agy-bar hook install" for zero-token /stats inside agy)',
+            : 'Not installed (optional — run "agy-bar hook install" for zero-token /stats & /swap inside agy)',
   });
 
   const cfg = loadConfig(cfgPath);

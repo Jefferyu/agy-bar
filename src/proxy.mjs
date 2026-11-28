@@ -786,6 +786,7 @@ export async function launchAgyWithProxy(
     stderr = process.stderr,
     syncAccount = null,
     autoSwitchAccount = null,
+    pendingHandoffHook = null,
     autoHandoffHook = null,
     handoffSavedPath = null,
     minAutoHandoffRunMs = 3000,
@@ -954,7 +955,31 @@ export async function launchAgyWithProxy(
     const res = await spawnOnce(currentArgs);
     const elapsedMs = Date.now() - startedAt;
 
+    let nextHop = null;
+    // Priority 1: Explicit user-initiated TUI `/swap` handoff (runs immediately regardless of session duration).
+    if (
+      typeof pendingHandoffHook === 'function' &&
+      !isPrintMode &&
+      hops < maxAutoHandoffHops &&
+      res.signal !== 'SIGTERM' &&
+      res.signal !== 'SIGHUP'
+    ) {
+      try {
+        nextHop = await pendingHandoffHook({
+          exitCode: res.exitCode,
+          signal: res.signal,
+          startedAt,
+          elapsedMs,
+          hop: hops,
+        });
+      } catch {
+        nextHop = null;
+      }
+    }
+
+    // Priority 2: Implicit autoHandoff when active account hit quota limit.
     const canAttemptHandoff =
+      !nextHop?.resume &&
       typeof autoHandoffHook === 'function' &&
       !isPrintMode &&
       hops < maxAutoHandoffHops &&
@@ -963,7 +988,6 @@ export async function launchAgyWithProxy(
       res.signal !== 'SIGHUP';
 
     if (canAttemptHandoff) {
-      let nextHop = null;
       try {
         nextHop = await autoHandoffHook({
           exitCode: res.exitCode,
@@ -976,21 +1000,22 @@ export async function launchAgyWithProxy(
       } catch {
         nextHop = null;
       }
+    }
 
-      if (nextHop?.resume && nextHop.prompt) {
-        hops += 1;
-        if (!options.quiet) {
-          stderr.write(
-            `agy-bar: "${nextHop.fromAlias}" hit ${nextHop.family || 'quota'} limit — switched -> "${nextHop.toAlias}" and resuming with handoff (${hops}/${maxAutoHandoffHops})...\n`,
-          );
-        }
-        currentArgs = buildHandoffResumeArgs(agyArgs, nextHop.prompt, {
-          target,
-          savedHandoffPath: nextHop.savedPath || handoffSavedPath,
-          platform,
-        });
-        continue;
+    if (nextHop?.resume && nextHop.prompt) {
+      hops += 1;
+      if (!options.quiet) {
+        const prefix = nextHop.explicit
+          ? `agy-bar: resuming switched session -> "${nextHop.toAlias}" with exact handoff (${hops}/${maxAutoHandoffHops})...\n`
+          : `agy-bar: "${nextHop.fromAlias}" hit ${nextHop.family || 'quota'} limit — switched -> "${nextHop.toAlias}" and resuming with handoff (${hops}/${maxAutoHandoffHops})...\n`;
+        stderr.write(prefix);
       }
+      currentArgs = buildHandoffResumeArgs(agyArgs, nextHop.prompt, {
+        target,
+        savedHandoffPath: nextHop.savedPath || handoffSavedPath,
+        platform,
+      });
+      continue;
     }
 
     return {

@@ -9,11 +9,15 @@ import {
   agyBrainTranscriptPath,
   agyCacheLastConversationsPath,
   buildHandoffPrompt,
+  consumePendingHandoff,
   extractBrainArtifactsSummary,
   extractTranscriptDigest,
   findLatestConversationForCwd,
   prepareHandoff,
+  readPendingHandoff,
+  writePendingHandoff,
 } from '../src/handoff.mjs';
+import { configDir } from '../src/config.mjs';
 import { buildHandoffResumeArgs, formatPromptArgForTarget, launchAgyWithProxy, parseRunArgs } from '../src/proxy.mjs';
 
 test('handoff discovers latest conversation, redacts transcript secrets, and builds compact prompt', () => {
@@ -238,4 +242,80 @@ test('launchAgyWithProxy supports pre-launch auto-switch and exit-and-resume aut
     savedHandoffPath: 'C:\\Users\\alice\\.gemini\\config\\agy-bar\\handoffs\\latest.md',
   });
   assert.equal(winExeRaw, multilineMd);
+});
+
+test('explicit pendingHandoff targets exact conversationId and resumes immediately regardless of run duration', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-bar-pending-handoff-'));
+  const repoDir = join(home, 'repo');
+  const baseDir = configDir(home);
+
+  try {
+    mkdirSync(repoDir, { recursive: true });
+    // Create two conversations in the same repo; cache points to conv-other, but /swap targets conv-exact!
+    const cacheFile = agyCacheLastConversationsPath(home);
+    mkdirSync(join(home, '.gemini', 'antigravity-cli', 'cache'), { recursive: true });
+    writeFileSync(cacheFile, JSON.stringify({ [repoDir]: 'conv-other' }), 'utf8');
+
+    const exactTranscript = agyBrainTranscriptPath('conv-exact', home);
+    mkdirSync(join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-exact', '.system_generated', 'logs'), { recursive: true });
+    writeFileSync(
+      exactTranscript,
+      JSON.stringify({ role: 'user', content: 'Fix exact tab bug #42' }) + '\n',
+      'utf8',
+    );
+
+    writePendingHandoff(
+      { conversationId: 'conv-exact', cwd: repoDir, fromAlias: 'work', toAlias: 'alt1', family: 'gemini' },
+      { baseDir, now: 10_000 },
+    );
+    // Different cwd does not consume this tab's pending handoff.
+    assert.equal(readPendingHandoff({ baseDir, cwd: join(home, 'other-repo') }), null);
+
+    const consumed = consumePendingHandoff({ baseDir, cwd: repoDir });
+    assert.equal(consumed?.conversationId, 'conv-exact');
+    // One-shot consumption clears pending file.
+    assert.equal(readPendingHandoff({ baseDir, cwd: repoDir }), null);
+
+    const handoff = prepareHandoff({
+      cwd: repoDir,
+      home,
+      baseDir,
+      conversationId: consumed.conversationId,
+      fromAlias: consumed.fromAlias,
+      targetAlias: consumed.toAlias,
+    });
+    assert.equal(handoff.conversationId, 'conv-exact');
+    assert.ok(handoff.prompt.includes('Fix exact tab bug #42'));
+
+    // launchAgyWithProxy executes pendingHandoffHook even when minAutoHandoffRunMs is huge!
+    const spawns = [];
+    const fakeSpawn = (_cmd, args) => {
+      spawns.push([...args]);
+      const child = new EventEmitter();
+      child.kill = () => {};
+      process.nextTick(() => child.emit('exit', 0, null));
+      return child;
+    };
+    let pendingCalls = 0;
+    const res = await launchAgyWithProxy(['--no-proxy'], {
+      proxyConfig: { mode: 'off', url: null, bypass: ['127.0.0.1'] },
+      env: {},
+      spawnFn: fakeSpawn,
+      stderr: { isTTY: true, write() {} },
+      minAutoHandoffRunMs: 999_999,
+      pendingHandoffHook: () => {
+        pendingCalls += 1;
+        if (pendingCalls === 1) {
+          return { resume: true, explicit: true, prompt: handoff.prompt, toAlias: 'alt1' };
+        }
+        return null;
+      },
+    });
+    assert.equal(res.hops, 1);
+    assert.equal(spawns.length, 2);
+    assert.equal(spawns[1][0], '-i');
+    assert.ok(spawns[1][1].includes('Fix exact tab bug #42'));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

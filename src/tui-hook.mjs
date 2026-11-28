@@ -8,6 +8,8 @@ export const TUI_HOOK_NAME = 'agy-bar-tui';
 const VALID_PERIODS = new Set(['today', '7d', '30d', 'all']);
 const VALID_SOURCES = new Set(['all', 'cli', 'desktop', 'ledger']);
 const VALID_PALETTES = new Set(['purple', 'green', 'cyan', 'amber']);
+const VALID_FAMILIES = new Set(['auto', 'gemini', 'claude']);
+const VALID_ALIAS_TOKEN = /^(?:#?[1-9]\d*|[a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/;
 const ANSI_CSI_PREFIX = /^\x1b\[[0-9;?]*[ -/]*[@-~]/;
 
 function shQuote(value) {
@@ -350,6 +352,54 @@ function parseReadOnlyFlags(args, { allowWidth = false, allowOnce = false } = {}
   return { plain, json, width };
 }
 
+function parseSwapArgs(args) {
+  let target = 'next';
+  let sawTarget = false;
+  let family = null;
+  let noHandoff = false;
+  let plain = false;
+  let json = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    const lower = tok.toLowerCase();
+    if (lower === '--plain') plain = true;
+    else if (lower === '--json') json = true;
+    else if (lower === '--no-handoff') noHandoff = true;
+    else if (lower === '--family') {
+      const val = args[++i];
+      if (!val || !VALID_FAMILIES.has(val.toLowerCase())) return null;
+      family = val.toLowerCase();
+    } else if (tok.startsWith('-')) {
+      return null;
+    } else if (!sawTarget && (lower === 'ls' || lower === 'list' || lower === 'status' || tok === '?')) {
+      const opts = parseReadOnlyFlags(args.slice(i + 1));
+      if (!opts) return null;
+      return {
+        kind: 'accounts',
+        plain: plain || opts.plain,
+        json: json || opts.json,
+        width: null,
+      };
+    } else if (!sawTarget && VALID_ALIAS_TOKEN.test(tok)) {
+      target = tok;
+      sawTarget = true;
+    } else {
+      // Natural language (e.g. "/swap which account has quota?") -> forward to model.
+      return null;
+    }
+  }
+
+  return {
+    kind: 'swap',
+    target,
+    family,
+    noHandoff,
+    plain,
+    json,
+  };
+}
+
 export function parseInlineHookCommand(rawInput) {
   if (typeof rawInput !== 'string') return null;
   const trimmed = rawInput.trim();
@@ -367,6 +417,9 @@ export function parseInlineHookCommand(rawInput) {
 
   if (head === '/stats' || head === '!stats') {
     return parseStatsArgs(rest);
+  }
+  if (head === '/swap' || head === '!swap') {
+    return parseSwapArgs(rest);
   }
   if (head === '!accounts') {
     const opts = parseReadOnlyFlags(rest);
@@ -386,6 +439,9 @@ export function parseInlineHookCommand(rawInput) {
     const subRest = rest.slice(1);
     if (sub === 'stats') {
       return parseStatsArgs(subRest);
+    }
+    if (sub === 'swap' || sub === 'switch') {
+      return parseSwapArgs(subRest);
     }
     if (sub === 'accounts') {
       const opts = parseReadOnlyFlags(subRest);
@@ -621,9 +677,161 @@ async function renderDoctorCommand(cmd, { home, platform, env }) {
   return { text: lines.join('\n'), color };
 }
 
+async function renderSwapCommand(cmd, { payload, home, env, keyring = undefined }) {
+  const [configMod, storeMod, quotaMod, handoffMod] = await Promise.all([
+    import('./config.mjs'),
+    import('./account-store.mjs'),
+    import('./account-quota.mjs'),
+    import('./handoff.mjs'),
+  ]);
+  const baseDir = configMod.configDir(home);
+  const cfg = configMod.loadConfig(configMod.configPath(home));
+  const color = shouldUseColor(cmd.plain, cfg, env);
+  const rows = quotaMod.listAccountsWithQuota({ baseDir });
+
+  if (rows.length === 0) {
+    return {
+      text: 'No saved accounts yet. Run "agy-bar account save <alias>" or "agy-bar account add" in your terminal first.',
+      color,
+    };
+  }
+
+  const effectiveFamily = cmd.family || quotaMod.detectQuotaFamilyFromModel(payload?.modelName || '');
+  const state = storeMod.readActiveAccountState({ baseDir });
+
+  let targetAlias = cmd.target;
+  let pickedInfo = null;
+  const formatRoster = (list) =>
+    list
+      .map((r, idx) => `${idx + 1}:${r.isActive ? '●' : ''}${r.alias}${r.tier ? `[${r.tier[0]}]` : ''}`)
+      .join('  ');
+
+  if (String(targetAlias).toLowerCase() === 'next') {
+    pickedInfo = quotaMod.pickNextBestAccount(rows, {
+      currentId: state?.activeAccountId || null,
+      family: effectiveFamily,
+    });
+    if (!pickedInfo?.account) {
+      return {
+        text: `No auto-selectable backup account available (remaining accounts are revoked or weight=0).\nAccounts: ${formatRoster(rows)}\nUse "/swap <alias|#|prefix>" or "/swap ls".`,
+        color,
+      };
+    }
+    targetAlias = pickedInfo.account.alias;
+  } else {
+    const resolved = quotaMod.resolveAccountTargetFromRows(rows, targetAlias);
+    if (resolved.ambiguous.length > 0) {
+      const choices = resolved.ambiguous
+        .map((r) => {
+          const idx = rows.findIndex((x) => x.id === r.id) + 1;
+          return `[${idx}] ${r.alias}`;
+        })
+        .join(', ');
+      return {
+        text: `Ambiguous account prefix "${targetAlias}" — matches: ${choices}\nType a number (e.g. /swap ${rows.findIndex((x) => x.id === resolved.ambiguous[0].id) + 1}) or a longer prefix.`,
+        color,
+      };
+    }
+    if (!resolved.account) {
+      return {
+        text: `Account "${targetAlias}" not found.\nAccounts: ${formatRoster(rows)}\nUse "/swap <alias|#|prefix>" or "/swap ls".`,
+        color,
+      };
+    }
+    targetAlias = resolved.account.alias;
+  }
+
+  let switchRes;
+  try {
+    switchRes = storeMod.switchToAccount(targetAlias, {
+      baseDir,
+      home,
+      ...(keyring ? { keyring } : {}),
+    });
+  } catch (err) {
+    return { text: `Switch failed: ${err?.message || 'unknown error'}`, color };
+  }
+
+  const refreshedRows = quotaMod.listAccountsWithQuota({ baseDir });
+  const targetRow = refreshedRows.find((r) => r.id === switchRes.account.id) || null;
+  const handoffCwd = payload?.cwd || (Array.isArray(payload?.workspacePaths) ? payload.workspacePaths[0] : null) || process.cwd();
+  let pendingStaged = false;
+  if (!cmd.noHandoff) {
+    handoffMod.writePendingHandoff(
+      {
+        conversationId: payload?.conversationId || null,
+        cwd: handoffCwd,
+        fromAlias: switchRes.fromAlias || null,
+        toAlias: switchRes.account.alias,
+        toId: switchRes.account.id,
+        family: effectiveFamily,
+      },
+      { baseDir },
+    );
+    pendingStaged = true;
+  }
+
+  if (cmd.json) {
+    return {
+      text: JSON.stringify(
+        {
+          switched: true,
+          fromAlias: switchRes.fromAlias || null,
+          toAlias: switchRes.account.alias,
+          tier: switchRes.account.tier || null,
+          family: effectiveFamily,
+          handoffStaged: pendingStaged,
+          conversationId: payload?.conversationId || null,
+          allLimited: Boolean(pickedInfo?.allLimited),
+        },
+        null,
+        2,
+      ),
+      color: false,
+    };
+  }
+
+  const fmtFam = (label, fam) => {
+    if (!fam || fam.status === 'UNKNOWN') return `${label}: --`;
+    const p5 = fam.fiveHourPct !== null ? `${fam.fiveHourPct}%` : null;
+    const pw = fam.weeklyPct !== null ? `7d:${fam.weeklyPct}%` : null;
+    return `${label}: ${[p5, pw].filter(Boolean).join(' ')}`;
+  };
+  const tierTag = switchRes.account.tier ? ` [${switchRes.account.tier}]` : '';
+  const emailTag = switchRes.account.maskedEmail ? ` (${switchRes.account.maskedEmail})` : '';
+  const arrow = switchRes.fromAlias ? `${switchRes.fromAlias} -> ${switchRes.account.alias}` : switchRes.account.alias;
+  const quotaSummary = targetRow
+    ? `${fmtFam('Gemini', targetRow.gemini)}  │  ${fmtFam('Claude', targetRow.claude)}`
+    : '';
+  const viaWrapper = Boolean(env?.AGY_BAR_PROXY_WRAPPER === '1');
+  const nextStep = pendingStaged
+    ? viaWrapper
+      ? `Next: type /exit (or Ctrl+D twice) — agy-bar will seamlessly resume THIS exact session on "${switchRes.account.alias}".`
+      : `Next: exit agy and run "agy-bar handoff" (or enable "agy-bar proxy hook" for automatic /exit resume).`
+    : 'Next: open a new "agy" session to start using the switched account.';
+
+  const lines = [
+    color
+      ? `\x1b[32m✓\x1b[0m \x1b[1mSwitched account: ${arrow}${tierTag}\x1b[22m${emailTag}\x1b[2m (0 tokens)\x1b[22m`
+      : `✓ Switched account: ${arrow}${tierTag}${emailTag} (0 tokens)`,
+  ];
+  if (quotaSummary) {
+    lines.push(color ? `\x1b[36m${quotaSummary}\x1b[0m` : quotaSummary);
+  }
+  if (pickedInfo?.allLimited) {
+    lines.push(color ? '\x1b[33mNote: all accounts are currently LIMITED — picked earliest reset.\x1b[0m' : 'Note: all accounts are currently LIMITED — picked earliest reset.');
+  }
+  lines.push(color ? `\x1b[2m${nextStep}\x1b[22m` : nextStep);
+  if (refreshedRows.length > 1) {
+    const rosterLine = `Specific account: ${formatRoster(refreshedRows)}  (/swap <#|prefix|alias> · /swap ls)`;
+    lines.push(color ? `\x1b[2m${rosterLine}\x1b[22m` : rosterLine);
+  }
+  return { text: lines.join('\n'), color };
+}
+
 export async function handlePreInvocationPayload(
   payload,
-  { home = homedir(), platform = process.platform, env = process.env } = {},
+  { home = homedir(), platform = process.platform, env = process.env, keyring = undefined } = {},
 ) {
   if (!payload || typeof payload !== 'object') return {};
   if (typeof payload.invocationNum === 'number' && payload.invocationNum !== 0) {
@@ -635,6 +843,8 @@ export async function handlePreInvocationPayload(
   let result;
   if (cmd.kind === 'stats') {
     result = await renderStatsCommand(cmd, { home, env });
+  } else if (cmd.kind === 'swap') {
+    result = await renderSwapCommand(cmd, { payload, home, env, keyring });
   } else if (cmd.kind === 'accounts') {
     result = await renderAccountsCommand(cmd, { home, env });
   } else if (cmd.kind === 'monitor') {

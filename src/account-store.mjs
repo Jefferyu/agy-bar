@@ -27,6 +27,16 @@ export const VAULT_STORAGE_MODES = Object.freeze(['auto', 'keychain', 'file']);
 export const DEFAULT_ACCOUNT_WEIGHT = 50;
 export const MIN_ACCOUNT_WEIGHT = 0;
 export const MAX_ACCOUNT_WEIGHT = 100;
+export const TIER_DEFAULT_WEIGHTS = Object.freeze({
+  ULTRA: 80,
+  PRO: 60,
+  FREE: 20,
+});
+
+export function defaultWeightForTier(tier) {
+  const key = String(tier || '').trim().toUpperCase();
+  return Object.hasOwn(TIER_DEFAULT_WEIGHTS, key) ? TIER_DEFAULT_WEIGHTS[key] : DEFAULT_ACCOUNT_WEIGHT;
+}
 const LOCK_STALE_MS = 30_000;
 const LOCK_TIMEOUT_MS = 5_000;
 const LOCK_RETRY_MS = 25;
@@ -441,8 +451,23 @@ export function resolveAccountTarget(accounts, target) {
   return null;
 }
 
-function generateDefaultAlias(accounts) {
+function generateDefaultAlias(accounts, rawEmail = null) {
   const used = new Set(accounts.map((a) => a.alias.toLowerCase()));
+  if (typeof rawEmail === 'string' && rawEmail.includes('@')) {
+    const stem = rawEmail
+      .split('@')[0]
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^[^a-zA-Z0-9]+|[-._]+$/g, '')
+      .slice(0, 24);
+    if (stem && ALIAS_REGEX.test(stem)) {
+      if (!used.has(stem.toLowerCase())) return stem;
+      for (let i = 2; i <= 99; i++) {
+        const candidate = `${stem.slice(0, 28)}-${i}`;
+        if (!used.has(candidate.toLowerCase())) return candidate;
+      }
+    }
+  }
   if (!used.has('primary')) return 'primary';
   for (let i = 1; i <= 999; i++) {
     const candidate = `acct-${i}`;
@@ -457,15 +482,38 @@ function createSlotId() {
 
 function upsertSlotRecord(
   index,
-  { existing, alias, tokenInfo, storageBackend, tier = null, weight = undefined, maskedEmail = null, emailHash = null, now },
+  {
+    existing,
+    alias,
+    tokenInfo,
+    storageBackend,
+    tier = null,
+    weight = undefined,
+    weightExplicit = undefined,
+    maskedEmail = null,
+    emailHash = null,
+    now,
+  },
 ) {
   const id = existing?.id || createSlotId();
   const resolvedEmailHash = tokenInfo.emailHash || emailHash || existing?.emailHash || null;
   const quotaKey = resolvedEmailHash || existing?.quotaKey || id;
-  const resolvedWeight =
-    weight !== undefined && weight !== null
-      ? normalizeAccountWeight(weight, { strict: true })
-      : normalizeAccountWeight(existing?.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT });
+  const resolvedTier = tier || existing?.tier || null;
+  let resolvedWeight;
+  let resolvedWeightExplicit;
+  if (weight !== undefined && weight !== null) {
+    resolvedWeight = normalizeAccountWeight(weight, { strict: true });
+    resolvedWeightExplicit = weightExplicit !== undefined ? Boolean(weightExplicit) : true;
+  } else if (existing && existing.weight !== undefined && existing.weight !== null) {
+    resolvedWeight = normalizeAccountWeight(existing.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT });
+    resolvedWeightExplicit = Boolean(existing.weightExplicit);
+  } else if (resolvedTier) {
+    resolvedWeight = defaultWeightForTier(resolvedTier);
+    resolvedWeightExplicit = false;
+  } else {
+    resolvedWeight = DEFAULT_ACCOUNT_WEIGHT;
+    resolvedWeightExplicit = false;
+  }
   const record = {
     id,
     alias,
@@ -473,8 +521,10 @@ function upsertSlotRecord(
     emailHash: resolvedEmailHash,
     subHash: tokenInfo.subHash || existing?.subHash || null,
     quotaKey,
-    tier: tier || existing?.tier || null,
+    tier: resolvedTier,
     weight: resolvedWeight,
+    weightExplicit: resolvedWeightExplicit,
+    authStatus: 'ok',
     authMethod: tokenInfo.authMethod || existing?.authMethod || 'oauth',
     hasRefreshToken: tokenInfo.hasRefreshToken,
     refreshTokenHash: tokenInfo.refreshTokenHash || existing?.refreshTokenHash || null,
@@ -696,6 +746,121 @@ export function saveCurrentAccount({
         action: matched ? 'updated' : aliasOwner ? 'replaced' : 'saved',
         account: saved,
         source: activeCred.source,
+      };
+    },
+    { baseDir },
+  );
+}
+
+export function saveRawAccountCredential(
+  rawSecret,
+  {
+    alias = null,
+    weight = undefined,
+    tier = null,
+    rawEmail = null,
+    maskedEmail = null,
+    emailHash = null,
+    force = false,
+    storage = 'auto',
+    activate = false,
+    baseDir = configDir(homedir()),
+    home = homedir(),
+    keyring = createKeyringBackend(),
+    now = Date.now(),
+  } = {},
+) {
+  if (weight !== undefined && weight !== null) {
+    normalizeAccountWeight(weight, { strict: true });
+  }
+  return withAccountLock(
+    () => {
+      const tokenInfo = parseAgyTokenPayload(rawSecret);
+      const effectiveEmailHash = tokenInfo.emailHash || emailHash || (rawEmail ? hashAccountIdentifier(rawEmail) : null);
+      const effectiveMasked = tokenInfo.maskedEmail || maskedEmail || (rawEmail ? maskEmail(rawEmail) : null);
+      const matchInfo = { ...tokenInfo, emailHash: effectiveEmailHash };
+
+      const index = readAccountIndex({ baseDir });
+      const wasEmpty = index.accounts.length === 0;
+      const matched = matchSlotForToken(index.accounts, matchInfo);
+
+      let chosenAlias;
+      if (alias !== null && alias !== undefined && String(alias).trim() !== '') {
+        chosenAlias = validateAlias(alias);
+      } else if (matched) {
+        chosenAlias = matched.alias;
+      } else {
+        chosenAlias = generateDefaultAlias(index.accounts, rawEmail);
+      }
+
+      const aliasOwner = index.accounts.find((a) => a.alias.toLowerCase() === chosenAlias.toLowerCase());
+      let targetExisting = matched;
+
+      if (aliasOwner && (!matched || aliasOwner.id !== matched.id)) {
+        if (!force) {
+          throw new Error(
+            `Alias "${chosenAlias}" is already assigned to another account (${aliasOwner.maskedEmail || aliasOwner.id}). Choose a different alias or pass --force to replace it.`,
+          );
+        }
+        if (matched && matched.id !== aliasOwner.id) {
+          deleteVaultSecret(aliasOwner, { baseDir, keyring });
+          index.accounts = index.accounts.filter((a) => a.id !== aliasOwner.id);
+        } else {
+          targetExisting = aliasOwner;
+        }
+      }
+
+      const slotId = targetExisting?.id || createSlotId();
+      const chosenStorage =
+        storage === 'auto' && targetExisting?.storageBackend === 'file' && !keyring?.isAvailable?.() ? 'file' : storage;
+      const actualStorage = writeVaultSecret(slotId, tokenInfo.raw, { storage: chosenStorage, baseDir, keyring });
+      const saved = upsertSlotRecord(index, {
+        existing: targetExisting ? { ...targetExisting, id: slotId } : { id: slotId },
+        alias: chosenAlias,
+        tokenInfo,
+        storageBackend: actualStorage,
+        tier,
+        weight,
+        maskedEmail: effectiveMasked,
+        emailHash: effectiveEmailHash,
+        now,
+      });
+      writeAccountIndex(index, { baseDir });
+
+      // Never disturb active OS credentials unless explicitly requested or vault + OS login were both empty.
+      let activated = false;
+      const prevState = readActiveAccountState({ baseDir });
+      let shouldActivate = Boolean(activate);
+      if (!shouldActivate && wasEmpty && !prevState?.activeAccountId) {
+        let existingActive = null;
+        try {
+          existingActive = readActiveAgyCredential({ home, keyring });
+        } catch {
+          existingActive = null;
+        }
+        if (!existingActive?.raw) {
+          shouldActivate = true;
+        }
+      }
+
+      if (shouldActivate) {
+        writeActiveAgyCredential(tokenInfo.raw, { home, keyring });
+        writeActiveAccountState(
+          {
+            activeAccountId: saved.id,
+            activeQuotaKey: saved.quotaKey,
+            lastSwitchAt: now,
+            updatedAt: now,
+          },
+          { baseDir },
+        );
+        activated = true;
+      }
+
+      return {
+        action: matched ? 'updated' : aliasOwner ? 'replaced' : 'saved',
+        account: saved,
+        activated,
       };
     },
     { baseDir },
@@ -935,6 +1100,7 @@ export function setAccountWeight(target, weight, { baseDir = configDir(homedir()
       }
       const oldWeight = normalizeAccountWeight(slot.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT });
       slot.weight = validWeight;
+      slot.weightExplicit = true;
       slot.updatedAt = now;
       writeAccountIndex(index, { baseDir });
       return {
@@ -1006,13 +1172,50 @@ export function updateAccountRefreshMetadata(
 
       if (tier !== undefined && tier !== null) {
         nextSlot.tier = tier;
+        // Auto-apply sensible tier-based default weight only for untouched default slots.
+        if (
+          slot.weightExplicit !== true &&
+          normalizeAccountWeight(slot.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT }) === DEFAULT_ACCOUNT_WEIGHT
+        ) {
+          nextSlot.weight = defaultWeightForTier(tier);
+          nextSlot.weightExplicit = false;
+        }
       }
+      nextSlot.authStatus = 'ok';
+      delete nextSlot.authError;
       if (cloudProjectCache === null) {
         delete nextSlot.cloudProjectCache;
       } else if (cloudProjectCache && typeof cloudProjectCache === 'object') {
         nextSlot.cloudProjectCache = cloudProjectCache;
       }
 
+      index.accounts[idx] = nextSlot;
+      writeAccountIndex(index, { baseDir });
+      return nextSlot;
+    },
+    { baseDir },
+  );
+}
+
+export function markAccountAuthStatus(
+  slotId,
+  { authStatus = 'revoked', authError = null, baseDir = configDir(homedir()), now = Date.now() } = {},
+) {
+  return withAccountLock(
+    () => {
+      const index = readAccountIndex({ baseDir });
+      const idx = index.accounts.findIndex((a) => a.id === slotId);
+      if (idx < 0) return null;
+      const nextSlot = {
+        ...index.accounts[idx],
+        authStatus: authStatus === 'revoked' ? 'revoked' : 'ok',
+        updatedAt: now,
+      };
+      if (authStatus === 'revoked' && typeof authError === 'string' && authError.trim()) {
+        nextSlot.authError = authError.trim().slice(0, 140);
+      } else {
+        delete nextSlot.authError;
+      }
       index.accounts[idx] = nextSlot;
       writeAccountIndex(index, { baseDir });
       return nextSlot;
@@ -1154,6 +1357,7 @@ export function exportEncryptedBackup({
           quotaKey: slot.quotaKey || null,
           tier: slot.tier || null,
           weight: normalizeAccountWeight(slot.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT }),
+          weightExplicit: Boolean(slot.weightExplicit),
           createdAt: slot.createdAt || now,
           lastUsedAt: slot.lastUsedAt || now,
           rawSecret,
@@ -1261,6 +1465,7 @@ export function importEncryptedBackup(
           storageBackend: actualStorage,
           tier: item.tier || null,
           weight: item.weight !== undefined ? item.weight : undefined,
+          weightExplicit: item.weightExplicit !== undefined ? Boolean(item.weightExplicit) : item.weight !== undefined,
           maskedEmail: item.maskedEmail || null,
           emailHash: item.emailHash || null,
           now,

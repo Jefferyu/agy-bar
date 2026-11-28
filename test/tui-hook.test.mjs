@@ -70,7 +70,33 @@ test('parseInlineHookCommand matches structured read-only commands and passes na
   assert.deepEqual(parseInlineHookCommand('/agy-bar monitor --once'), { kind: 'monitor', plain: false, json: false, width: null });
   assert.deepEqual(parseInlineHookCommand('!doctor'), { kind: 'doctor', plain: false, json: false, width: null });
 
+  assert.deepEqual(parseInlineHookCommand('/swap'), {
+    kind: 'swap',
+    target: 'next',
+    family: null,
+    noHandoff: false,
+    plain: false,
+    json: false,
+  });
+  assert.deepEqual(parseInlineHookCommand('/swap alt1 --family claude --no-handoff'), {
+    kind: 'swap',
+    target: 'alt1',
+    family: 'claude',
+    noHandoff: true,
+    plain: false,
+    json: false,
+  });
+  assert.equal(parseInlineHookCommand('/agy-bar switch next')?.kind, 'swap');
+  assert.equal(parseInlineHookCommand('!swap')?.kind, 'swap');
+  assert.equal(parseInlineHookCommand('/swap ls')?.kind, 'accounts');
+  assert.equal(parseInlineHookCommand('/swap ?')?.kind, 'accounts');
+  assert.equal(parseInlineHookCommand('/swap 2')?.target, '2');
+  assert.equal(parseInlineHookCommand('/swap #2')?.target, '#2');
+  assert.equal(parseInlineHookCommand('/swap ls extra words'), null);
+
   // Natural language, write actions, unknown flags, and multi-line inputs must NOT be intercepted.
+  assert.equal(parseInlineHookCommand('/swap which account has the most quota?'), null);
+  assert.equal(parseInlineHookCommand('/swap 哪个号额度还有剩'), null);
   assert.equal(parseInlineHookCommand('/stats why did cost spike today?'), null);
   assert.equal(parseInlineHookCommand('/stats 帮我分析下今天消耗'), null);
   assert.equal(parseInlineHookCommand('/agy-bar 帮我切换成 nord 主题'), null);
@@ -316,6 +342,93 @@ test('handlePreInvocationPayload and runTuiHook render /stats with 0 tokens and 
     assert.equal(parsedOut.terminationBehavior, 'terminate');
     const embeddedReport = JSON.parse(parsedOut.injectSteps[0].errorMessage.userMessage);
     assert.equal(embeddedReport.turns, 1);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('handlePreInvocationPayload executes zero-token /swap and stages exact-session pending handoff', async () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agy-bar-tui-swap-'));
+  const baseDir = configDir(fakeHome);
+  const store = new Map();
+  const memKeyring = {
+    name: 'memory-keyring',
+    isAvailable: () => true,
+    get: (s, a) => store.get(`${s}::${a}`) ?? null,
+    set: (s, a, v) => store.set(`${s}::${a}`, v),
+    delete: (s, a) => store.delete(`${s}::${a}`),
+  };
+
+  try {
+    const { saveCurrentAccount } = await import('../src/account-store.mjs');
+    const { writeActiveAgyCredential } = await import('../src/keyring.mjs');
+    const { readPendingHandoff } = await import('../src/handoff.mjs');
+    const { syncSharedQuota } = await import('../src/quota-sync.mjs');
+
+    const makeJwt = (email, sub) =>
+      `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from(JSON.stringify({ email, sub })).toString('base64url')}.x`;
+
+    const rawA = JSON.stringify({
+      token: { access_token: 'ya29.a', refresh_token: '1//a', expiry: '2026-12-01T00:00:00Z' },
+      id_token: makeJwt('a@example.com', 'sub-a'),
+    });
+    const rawB = JSON.stringify({
+      token: { access_token: 'ya29.b', refresh_token: '1//b', expiry: '2026-12-01T00:00:00Z' },
+      id_token: makeJwt('b@example.com', 'sub-b'),
+    });
+
+    writeActiveAgyCredential(rawA, { home: fakeHome, keyring: memKeyring });
+    const aSlot = saveCurrentAccount({ alias: 'acctA', weight: 80, baseDir, home: fakeHome, keyring: memKeyring }).account;
+    writeActiveAgyCredential(rawB, { home: fakeHome, keyring: memKeyring });
+    const bSlot = saveCurrentAccount({ alias: 'acctB', weight: 80, baseDir, home: fakeHome, keyring: memKeyring }).account;
+    // Switch back to acctA as active.
+    const { switchToAccount } = await import('../src/account-store.mjs');
+    switchToAccount('acctA', { baseDir, home: fakeHome, keyring: memKeyring });
+    syncSharedQuota({ 'gemini-5h': { remaining_fraction: 0 } }, { baseDir, accountKey: aSlot.quotaKey });
+    syncSharedQuota({ 'gemini-5h': { remaining_fraction: 0.95 } }, { baseDir, accountKey: bSlot.quotaKey });
+
+    const swapRes = await handlePreInvocationPayload(
+      {
+        invocationNum: 0,
+        lastUserInput: '/swap',
+        conversationId: 'conv-exact-999',
+        cwd: '/tmp/my-repo',
+        modelName: 'gemini-4-neon',
+      },
+      { home: fakeHome, env: { AGY_BAR_PROXY_WRAPPER: '1' }, keyring: memKeyring },
+    );
+    assert.equal(swapRes.terminationBehavior, 'terminate');
+    const msg = swapRes.injectSteps[0].errorMessage.userMessage;
+    assert.ok(msg.includes('acctA -> acctB'));
+    assert.ok(msg.includes('(0 tokens)'));
+    assert.ok(msg.includes('/exit'));
+    assert.ok(msg.includes('Specific account:'));
+
+    const pending = readPendingHandoff({ baseDir, cwd: '/tmp/my-repo' });
+    assert.equal(pending?.conversationId, 'conv-exact-999');
+    assert.equal(pending?.fromAlias, 'acctA');
+    assert.equal(pending?.toAlias, 'acctB');
+
+    // Ambiguous prefix lists matching accounts with numbers; numeric index "#1" / "1" switches directly!
+    const ambRes = await handlePreInvocationPayload(
+      { invocationNum: 0, lastUserInput: '/swap acct --plain' },
+      { home: fakeHome, env: {}, keyring: memKeyring },
+    );
+    assert.ok(ambRes.injectSteps[0].errorMessage.userMessage.includes('Ambiguous account prefix'));
+    assert.ok(ambRes.injectSteps[0].errorMessage.userMessage.includes('[1]'));
+
+    const numRes = await handlePreInvocationPayload(
+      { invocationNum: 0, lastUserInput: '/swap 1 --plain --no-handoff' },
+      { home: fakeHome, env: {}, keyring: memKeyring },
+    );
+    assert.ok(numRes.injectSteps[0].errorMessage.userMessage.includes('Switched account:'));
+
+    const lsRes = await handlePreInvocationPayload(
+      { invocationNum: 0, lastUserInput: '/swap ls --plain' },
+      { home: fakeHome, env: {}, keyring: memKeyring },
+    );
+    assert.ok(lsRes.injectSteps[0].errorMessage.userMessage.includes('agy-bar accounts'));
+    assert.ok(lsRes.injectSteps[0].errorMessage.userMessage.includes('acctA'));
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

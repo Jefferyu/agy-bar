@@ -24,6 +24,7 @@ const STATUS_RANK = Object.freeze({
   LOW: 2,
   UNKNOWN: 1,
   LIMITED: 0,
+  REVOKED: -1,
 });
 
 function formatDurationCompact(ms) {
@@ -152,13 +153,16 @@ export function listAccountsWithQuota({
 
     const gemini = evaluateFamilyQuota(buckets, 'gemini-5h', 'gemini-weekly', now);
     const claude = evaluateFamilyQuota(buckets, '3p-5h', '3p-weekly', now);
-    const overallStatus = combineFamilyStatus(gemini, claude);
+    const isRevoked = slot.authStatus === 'revoked';
+    const overallStatus = isRevoked ? 'REVOKED' : combineFamilyStatus(gemini, claude);
     const weight = normalizeAccountWeight(slot.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT });
 
     return {
       ...slot,
       weight,
       isActive,
+      authStatus: isRevoked ? 'revoked' : 'ok',
+      authError: slot.authError || null,
       quotaUpdatedAt: quotaEntry?.updatedAt || null,
       gemini,
       claude,
@@ -169,6 +173,44 @@ export function listAccountsWithQuota({
   // Sort display naturally by priority weight (highest first), preserving insertion order for equal weights.
   rows.sort((a, b) => b.weight - a.weight);
   return rows;
+}
+
+export function resolveAccountTargetFromRows(rows, target) {
+  const query = String(target ?? '').trim();
+  if (!query || !Array.isArray(rows) || rows.length === 0) {
+    return { account: null, ambiguous: [] };
+  }
+  const lower = query.toLowerCase();
+
+  // 1. Exact alias match (case-insensitive) always takes priority.
+  const exactAlias = rows.find((r) => String(r.alias || '').toLowerCase() === lower);
+  if (exactAlias) return { account: exactAlias, ambiguous: [] };
+
+  // 2. 1-based numeric index from the displayed list (e.g. "1", "2", "#2").
+  const numMatch = /^#?([1-9]\d*)$/.exec(query);
+  if (numMatch) {
+    const idx = Number(numMatch[1]) - 1;
+    if (idx >= 0 && idx < rows.length) {
+      return { account: rows[idx], ambiguous: [] };
+    }
+    return { account: null, ambiguous: [], outOfRange: true };
+  }
+
+  // 3. Exact ID match.
+  const exactId = rows.find((r) => String(r.id || '').toLowerCase() === lower);
+  if (exactId) return { account: exactId, ambiguous: [] };
+
+  // 4. Unique alias prefix match (case-insensitive).
+  const aliasPrefixes = rows.filter((r) => String(r.alias || '').toLowerCase().startsWith(lower));
+  if (aliasPrefixes.length === 1) return { account: aliasPrefixes[0], ambiguous: [] };
+  if (aliasPrefixes.length > 1) return { account: null, ambiguous: aliasPrefixes };
+
+  // 5. Unique ID prefix match.
+  const idPrefixes = rows.filter((r) => String(r.id || '').toLowerCase().startsWith(lower));
+  if (idPrefixes.length === 1) return { account: idPrefixes[0], ambiguous: [] };
+  if (idPrefixes.length > 1) return { account: null, ambiguous: idPrefixes };
+
+  return { account: null, ambiguous: [] };
 }
 
 function familyScore(row, family) {
@@ -199,7 +241,10 @@ function familyScore(row, family) {
   return { statusRank: bestStatusRank, fiveHour, weekly, nextResetTs };
 }
 
-export function pickNextBestAccount(rows, { currentId = null, family = 'auto', excludeZeroWeight = true } = {}) {
+export function pickNextBestAccount(
+  rows,
+  { currentId = null, family = 'auto', excludeZeroWeight = true, excludeRevoked = true } = {},
+) {
   const normalizedFamily = String(family || 'auto').toLowerCase();
   if (!ACCOUNT_FAMILIES.includes(normalizedFamily)) {
     throw new Error(`Invalid --family "${family}". Choose one of: ${ACCOUNT_FAMILIES.join(', ')}`);
@@ -208,6 +253,10 @@ export function pickNextBestAccount(rows, { currentId = null, family = 'auto', e
 
   const weightOf = (r) => normalizeAccountWeight(r?.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT });
   let candidates = rows.length > 1 && currentId ? rows.filter((r) => r.id !== currentId) : [...rows];
+  if (excludeRevoked) {
+    candidates = candidates.filter((r) => r.overallStatus !== 'REVOKED' && r.authStatus !== 'revoked');
+    if (candidates.length === 0) return null;
+  }
   if (excludeZeroWeight) {
     candidates = candidates.filter((r) => weightOf(r) > 0);
     if (candidates.length === 0) return null;
@@ -387,6 +436,8 @@ export function sanitizeAccountForJson(row) {
     maskedEmail: row.maskedEmail || null,
     tier: row.tier || null,
     authMethod: row.authMethod || 'oauth',
+    authStatus: row.authStatus || 'ok',
+    authError: row.authError || null,
     hasRefreshToken: Boolean(row.hasRefreshToken),
     storageBackend: row.storageBackend || 'file',
     status: row.overallStatus,
@@ -440,6 +491,7 @@ function renderStatusBadge(status, palette, color) {
   if (status === 'READY') return fg('READY  ', palette.good, color);
   if (status === 'LOW') return fg('LOW    ', palette.warn, color);
   if (status === 'LIMITED') return fg('LIMITED', palette.danger, color);
+  if (status === 'REVOKED') return bold(fg('REVOKED', palette.danger, color), color);
   return dim('UNKNOWN', color);
 }
 
@@ -457,18 +509,24 @@ export function formatAccountTable(rows, { color = true, theme = 'auto', now = D
   const lines = [
     bold('agy-bar accounts', useColor) + dim(`  (${rows.length} saved · refresh live: agy-bar account refresh)`, useColor),
     '',
-    `  ${padDisplayEnd('Account', 16)} ${padDisplayEnd('Wt', 5)} ${padDisplayEnd('Status', 8)} ${padDisplayEnd('Gemini (5h / 7d)', 24)} ${padDisplayEnd('Claude (5h / 7d)', 24)} ${padDisplayEnd('Store', 9)} Last Used`,
-    dim(`  ${'─'.repeat(100)}`, useColor),
+    `  ${padDisplayEnd('#', 3)} ${padDisplayEnd('Account', 16)} ${padDisplayEnd('Wt', 5)} ${padDisplayEnd('Status', 8)} ${padDisplayEnd('Gemini (5h / 7d)', 24)} ${padDisplayEnd('Claude (5h / 7d)', 24)} ${padDisplayEnd('Store', 9)} Last Used`,
+    dim(`  ${'─'.repeat(104)}`, useColor),
   ];
 
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const indexCell = dim(String(i + 1).padStart(2), useColor);
     const marker = row.isActive ? fg('● ', palette.good, useColor) : '  ';
     const aliasText = row.isActive ? bold(row.alias, useColor) : row.alias;
     const tierBadge = row.tier
       ? ` ${fg(`[${row.tier}]`, row.tier === 'ULTRA' ? palette.warn : row.tier === 'PRO' ? palette.accent : palette.muted, useColor)}`
       : '';
     const emailPart = row.maskedEmail ? dim(`(${row.maskedEmail})`, useColor) : '';
-    const subline = [emailPart, tierBadge.trim()].filter(Boolean).join(' ');
+    const revokedNote =
+      row.overallStatus === 'REVOKED'
+        ? fg(`re-auth needed: agy-bar account add ${row.alias}`, palette.danger, useColor)
+        : '';
+    const subline = [emailPart, tierBadge.trim(), revokedNote].filter(Boolean).join(' ');
     const accountCell = `${marker}${aliasText}`;
     const weightVal = normalizeAccountWeight(row.weight, { fallback: DEFAULT_ACCOUNT_WEIGHT });
     const weightCell =
@@ -484,17 +542,17 @@ export function formatAccountTable(rows, { color = true, theme = 'auto', now = D
     const ageCell = dim(formatRelativeAge(row.lastUsedAt, now), useColor);
 
     lines.push(
-      `  ${padDisplayEnd(accountCell, 16)} ${padDisplayEnd(weightCell, 5)} ${padDisplayEnd(statusCell, 8)} ${padDisplayEnd(geminiCell, 24)} ${padDisplayEnd(claudeCell, 24)} ${padDisplayEnd(storeCell, 9)} ${ageCell}`,
+      `  ${padDisplayEnd(indexCell, 3)} ${padDisplayEnd(accountCell, 16)} ${padDisplayEnd(weightCell, 5)} ${padDisplayEnd(statusCell, 8)} ${padDisplayEnd(geminiCell, 24)} ${padDisplayEnd(claudeCell, 24)} ${padDisplayEnd(storeCell, 9)} ${ageCell}`,
     );
     if (subline) {
-      lines.push(`    ${subline}`);
+      lines.push(`        ${subline}`);
     }
   }
 
   lines.push('');
   lines.push(
     dim(
-      '  Switch: agy-bar switch <alias|next>   |   Priority: agy-bar account weight <alias> <0-100> (0 = manual only)',
+      '  Switch: agy-bar switch <alias|#|prefix|next>  |  In agy TUI: /swap <alias|#|prefix> or /swap ls',
       useColor,
     ),
   );

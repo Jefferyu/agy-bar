@@ -450,7 +450,27 @@ function formatUsageSummarySegment(
   return joinWithSep(parts, ' · ', palette, color);
 }
 
-function renderMetaLine(payload, width, config, palette, color, git, usageSummary = null, telemetry = null, env = {}, home = homedir()) {
+function formatAccountBadge(sessionAccount, show, palette, color) {
+  if (!show.account || !sessionAccount) return '';
+  const alias = sanitizeText(typeof sessionAccount === 'string' ? sessionAccount : sessionAccount.alias || '');
+  if (!alias) return '';
+  const clipped = visibleWidth(alias) > 12 ? `${clipPlain(alias, 11)}…` : alias;
+  return fg(`@${clipped}`, palette.accent, color);
+}
+
+function renderMetaLine(
+  payload,
+  width,
+  config,
+  palette,
+  color,
+  git,
+  usageSummary = null,
+  telemetry = null,
+  env = {},
+  home = homedir(),
+  sessionAccount = null,
+) {
   const { show, dirStyle } = config;
   const activity = classifyAgentActivity(payload);
   const vimBadge = formatVimBadge(payload, show, palette, color);
@@ -460,6 +480,7 @@ function renderMetaLine(payload, width, config, palette, color, git, usageSummar
   const tasksBadge = formatTasksBadge(activity, show, palette, color);
   const busySeg = formatBusySegment(activity.isMainBusy, telemetry, show, palette, color);
   const proxyBadge = formatProxyBadge(env, show, palette, color);
+  const accountBadge = formatAccountBadge(sessionAccount, show, palette, color);
   const modelText = show.model ? formatModelName(payload?.model, show.effort) : '';
   const modelSeg = modelText ? fg(modelText, palette.muted, color) : '';
 
@@ -507,10 +528,10 @@ function renderMetaLine(payload, width, config, palette, color, git, usageSummar
     home,
   });
 
-  const leftFull = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsFull, proxyBadge], ' · ', palette, color);
-  const leftNoDiff = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsNoDiff, proxyBadge], ' · ', palette, color);
-  const leftShort = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsShort, proxyBadge], ' · ', palette, color);
-  const leftNoProxy = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsShort], ' · ', palette, color);
+  const leftFull = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsFull, accountBadge, proxyBadge], ' · ', palette, color);
+  const leftNoDiff = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsNoDiff, accountBadge, proxyBadge], ' · ', palette, color);
+  const leftShort = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsShort, accountBadge, proxyBadge], ' · ', palette, color);
+  const leftNoProxy = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, tasksBadge, busySeg, wsShort, accountBadge], ' · ', palette, color);
   const leftCompact = joinWithSep([vimBadge, attentionBadge, modeBadge, subagentsBadge, busySeg, wsShort || gitOnly], ' · ', palette, color);
   const leftMinimal = attentionBadge || vimBadge || modeBadge || subagentsBadge || busySeg || gitOnly;
 
@@ -806,6 +827,7 @@ export function renderStatusline(
     telemetry = null,
     usageSummary = null,
     swapHint = null,
+    sessionAccount = null,
     env = {},
     home = homedir(),
     themeOptions = {},
@@ -847,6 +869,7 @@ export function renderStatusline(
     cfg.show.subagents ||
     cfg.show.turnTimer ||
     cfg.show.proxy ||
+    cfg.show.account ||
     cfg.show.dir ||
     cfg.show.model ||
     cfg.show.git ||
@@ -856,7 +879,7 @@ export function renderStatusline(
     cfg.show.monthTokens ||
     cfg.show.totalTokens
   ) {
-    const meta = renderMetaLine(safePayload, width, cfg, palette, useColor, git, usageSummary, telemetry, env, home);
+    const meta = renderMetaLine(safePayload, width, cfg, palette, useColor, git, usageSummary, telemetry, env, home, sessionAccount);
     if (meta) lines.push(meta);
   }
   const metrics = renderMetricsRow(safePayload, width, cfg, palette, useColor, now, {

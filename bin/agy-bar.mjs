@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 import {
   ACCOUNT_FAMILIES,
   detectQuotaFamilyFromModel,
+  findAutoSwitchCandidate,
   formatAccountTable,
   listAccountsWithQuota,
   maybeAutoSwitchAccount,
   pickNextBestAccount,
+  resolveAccountTargetFromRows,
   sanitizeAccountForJson,
 } from '../src/account-quota.mjs';
 import { IMPORT_SOURCES, importExternalAccounts } from '../src/account-import.mjs';
+import { exchangeRefreshTokenToCredential, runLocalOAuthLogin } from '../src/account-oauth.mjs';
 import { refreshAccountQuotas } from '../src/account-refresh.mjs';
 import {
   exportEncryptedBackup,
@@ -23,6 +26,7 @@ import {
   renameAccount,
   restorePreservedLogin,
   saveCurrentAccount,
+  saveRawAccountCredential,
   setAccountWeight,
   switchToAccount,
   syncActiveAccountBeforeLaunch,
@@ -38,7 +42,7 @@ import {
   TAB_TITLE_SOURCES,
 } from '../src/config.mjs';
 import { writeFileAtomic } from '../src/fs-atomic.mjs';
-import { prepareHandoff } from '../src/handoff.mjs';
+import { consumePendingHandoff, prepareHandoff } from '../src/handoff.mjs';
 import {
   computeUsageSummary,
   readConversationParentMap,
@@ -105,7 +109,7 @@ import {
 } from '../src/telemetry.mjs';
 import { THEME_NAMES } from '../src/themes.mjs';
 import { isNativeTitleActive } from '../src/title.mjs';
-import { installStatsSkill, targetStatsSkillPath } from '../src/skill.mjs';
+import { installStatsSkill, installSwapSkill, targetStatsSkillPath, targetSwapSkillPath } from '../src/skill.mjs';
 import {
   agyHooksPath,
   inspectTuiHook,
@@ -159,21 +163,22 @@ export const HELP_TEXT = [
   '    clear                 Reset proxy settings back to default auto-detect mode',
   '',
   '  account [subcommand]    Browser-free multi-account vault & CLI quota dashboard (alias: accounts)',
-  '    ls | status [--refresh] [--json] List saved accounts, weights, 5h/7d quotas & READY/LIMITED timers (default)',
-  '    refresh [aliases...]  Actively fetch latest live 5h/7d quotas & tiers via proxy (manual opt-in, no background polling)',
-  '    save [alias]          Snapshot current logged-in agy account into vault (macOS/Linux/Windows)',
-  '    add [alias]           Preserve current account, launch official agy for one-time OAuth, and capture it',
-  '    import [path]         Import accounts from Cockpit Tools (~/.cockpit_tools) or an exported JSON file',
+  '    ls | status [--refresh] [--json] List saved accounts, weights, 5h/7d quotas & READY/LIMITED/REVOKED timers',
+  '    refresh [aliases...]  Actively fetch latest live 5h/7d quotas & tiers via proxy (marks revoked tokens)',
+  '    save [alias] [--refresh] Snapshot current logged-in agy account into vault (macOS/Linux/Windows)',
+  '    add [alias]           Standalone browser OAuth (no Keychain wipe, auto-fetches quota) or --token <refresh_token> / --via-agy',
+  '    import [path] [--refresh] Import accounts from Cockpit Tools (~/.cockpit_tools) or an exported JSON file',
   '    use <alias>           Switch active agy credential to <alias> without opening a browser',
   `    next [--family <f>]   Auto-switch to highest-weight READY account (${ACCOUNT_FAMILIES.join(' | ')})`,
-  '    weight <alias> <0-100> Set account priority weight (higher = picked first; 0 = manual only; supports multiple pairs)',
+  '    weight <alias> <0-100> Set account priority weight (default: ULTRA=80, PRO=60, FREE=20; 0 = manual only)',
   '    rename <old> <new>    Rename a saved account alias',
   '    rm <alias>            Remove a saved account from vault',
   '    backup <file>         Export AES-256-GCM encrypted vault backup (passphrase prompt or AGY_BAR_BACKUP_PASSPHRASE)',
   '    restore <file>        Import accounts from an encrypted vault backup',
   '',
-  '  switch [alias|next]     Quick-switch account (arrow-key picker if omitted)',
+  '  switch [alias|next]     Quick-switch account (interactive picker: ↑/↓ select, Enter switch, h handoff, r refresh, +/- weight)',
   `    --family <f>          Preferred quota family for "next" (${ACCOUNT_FAMILIES.join(' | ')})`,
+  '    --refresh             Refresh live quotas before selecting / switching',
   '    --handoff             Generate compact workspace/transcript handoff and launch fresh agy -i',
   '    --print               With --handoff, print the handoff prompt instead of launching agy',
   '',
@@ -280,7 +285,12 @@ function parseFlags(args) {
     else if (arg === '--dry-run') flags.dryRun = true;
     else if (arg === '--include-disabled') flags.includeDisabled = true;
     else if (arg === '--refresh') flags.refresh = true;
+    else if (arg === '--no-refresh') flags.noRefresh = true;
     else if (arg === '--no-proxy') flags.noProxy = true;
+    else if (arg === '--via-agy') flags.viaAgy = true;
+    else if (arg === '--no-browser') flags.noBrowser = true;
+    else if (arg === '--activate') flags.activate = true;
+    else if (arg === '--no-confirm') flags.noConfirm = true;
     else if (arg === '--sh') flags.shell = 'sh';
     else if (arg === '--fish') flags.shell = 'fish';
     else if (arg === '--pwsh') flags.shell = 'pwsh';
@@ -304,6 +314,7 @@ function parseFlags(args) {
         '--from',
         '--weight',
         '--proxy',
+        '--token',
       ].includes(arg)
     ) {
       const value = args[++i];
@@ -456,7 +467,12 @@ export async function main(argv = process.argv.slice(2)) {
     } else if (result.statsSkillWarning) {
       console.log(`Note: ${result.statsSkillWarning}`);
     }
-    console.log('Restart agy to activate the new statusline & zero-token /stats command.');
+    if (result.swapSkillPath) {
+      console.log(`Installed native /swap slash skill: ${result.swapSkillPath}`);
+    } else if (result.swapSkillWarning) {
+      console.log(`Note: ${result.swapSkillWarning}`);
+    }
+    console.log('Restart agy to activate the new statusline & zero-token /stats + /swap commands.');
     return;
   }
 
@@ -769,6 +785,8 @@ function handleHookCommand(args) {
     const info = inspectTuiHook();
     const statsSkill = targetStatsSkillPath();
     const statsSkillInstalled = existsSync(statsSkill);
+    const swapSkill = targetSwapSkillPath();
+    const swapSkillInstalled = existsSync(swapSkill);
     if (flags.json) {
       console.log(
         JSON.stringify(
@@ -776,7 +794,16 @@ function handleHookCommand(args) {
             ...info,
             statsSkillPath: statsSkill,
             statsSkillInstalled,
-            supportedCommands: ['/stats [today|7d|30d|all]', '/agy-bar stats', '/agy-bar accounts', '/agy-bar monitor', '/agy-bar doctor'],
+            swapSkillPath: swapSkill,
+            swapSkillInstalled,
+            supportedCommands: [
+              '/stats [today|7d|30d|all]',
+              '/swap [alias|next]',
+              '/agy-bar stats',
+              '/agy-bar accounts',
+              '/agy-bar monitor',
+              '/agy-bar doctor',
+            ],
           },
           null,
           2,
@@ -794,7 +821,9 @@ function handleHookCommand(args) {
     console.log(`Hooks config:   ${info.path}`);
     console.log(`TUI hook:       ${statusLabel}`);
     console.log(`/stats skill:   ${statsSkillInstalled ? statsSkill : 'not installed'}`);
+    console.log(`/swap skill:    ${swapSkillInstalled ? swapSkill : 'not installed'}`);
     console.log('Zero-token TUI: /stats [today|7d|30d|all] [--palette green|cyan|amber] [--52w]');
+    console.log('                /swap [alias|next] [--family gemini|claude]  (stages exact /exit handoff)');
     console.log('                /agy-bar stats · /agy-bar accounts · /agy-bar monitor · /agy-bar doctor');
     console.log('                (Natural-language follow-ups like "/stats why did cost spike?" still go to the model.)');
     return;
@@ -816,10 +845,15 @@ function handleHookCommand(args) {
       return;
     }
     let statsRes = null;
+    let swapRes = null;
     if (flags.withSkill !== false) {
       const sourceStatsSkill = fileURLToPath(new URL('../skills/stats/SKILL.md', import.meta.url));
       if (existsSync(sourceStatsSkill)) {
         statsRes = installStatsSkill({ sourcePath: sourceStatsSkill });
+      }
+      const sourceSwapSkill = fileURLToPath(new URL('../skills/swap/SKILL.md', import.meta.url));
+      if (existsSync(sourceSwapSkill)) {
+        swapRes = installSwapSkill({ sourcePath: sourceSwapSkill });
       }
     }
     console.log(`${res.updated ? 'Enabled' : 'Installed'} zero-token TUI hook in ${res.path}`);
@@ -828,7 +862,12 @@ function handleHookCommand(args) {
     } else if (statsRes?.warning) {
       console.log(`Note: ${statsRes.warning}`);
     }
-    console.log('Restart agy (or check /hooks and /skills reload) — then run /stats directly in agy with 0 tokens.');
+    if (swapRes?.installed) {
+      console.log(`Installed native /swap skill: ${swapRes.path}`);
+    } else if (swapRes?.warning) {
+      console.log(`Note: ${swapRes.warning}`);
+    }
+    console.log('Restart agy (or check /hooks and /skills reload) — then run /stats or /swap directly in agy with 0 tokens.');
     return;
   }
 
@@ -1319,37 +1358,61 @@ async function promptHiddenPassphrase(promptText) {
   });
 }
 
-async function promptAccountPicker(rows) {
+async function promptAccountPicker(initialRows, { onRefresh = null, onWeightChange = null } = {}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    const names = rows.map((r) => r.alias).join(', ');
+    const names = initialRows.map((r) => r.alias).join(', ');
     throw new Error(`Specify an account alias or "next" in non-interactive mode. Saved accounts: ${names}`);
   }
   return new Promise((resolvePromise, rejectPromise) => {
+    let rows = [...initialRows];
     let selected = Math.max(
       0,
       rows.findIndex((r) => r.isActive),
     );
+    let busyNote = '';
+    let busy = false;
     const stdin = process.stdin;
     const wasRaw = Boolean(stdin.isRaw);
     let renderedLines = 0;
 
     const formatRow = (row, idx) => {
       const cursor = idx === selected ? '›' : ' ';
+      const num = String(idx + 1).padStart(2);
       const active = row.isActive ? '●' : ' ';
+      const tier = row.tier ? `[${row.tier}]`.padEnd(7) : '       ';
       const wt = row.weight === 0 ? 'off' : `w${row.weight}`;
-      const g5 = row.gemini.fiveHourPct !== null ? `G:${row.gemini.fiveHourPct}%` : 'G:--';
-      const c5 = row.claude.fiveHourPct !== null ? `C:${row.claude.fiveHourPct}%` : 'C:--';
+      const g5 =
+        row.gemini.fiveHourPct !== null
+          ? `G:${row.gemini.fiveHourPct}%`
+          : row.gemini.weeklyPct !== null
+            ? `G7:${row.gemini.weeklyPct}%`
+            : 'G:--';
+      const c5 =
+        row.claude.fiveHourPct !== null
+          ? `C:${row.claude.fiveHourPct}%`
+          : row.claude.weeklyPct !== null
+            ? `C7:${row.claude.weeklyPct}%`
+            : 'C:--';
       const email = row.maskedEmail ? ` (${row.maskedEmail})` : '';
-      return ` ${cursor} ${active} ${row.alias.padEnd(14)} ${wt.padEnd(4)} ${row.overallStatus.padEnd(7)}  ${g5.padEnd(6)} ${c5.padEnd(6)}${email}`;
+      return ` ${cursor} ${num} ${active} ${row.alias.padEnd(14)} ${tier} ${wt.padEnd(4)} ${row.overallStatus.padEnd(7)}  ${g5.padEnd(7)} ${c5.padEnd(7)}${email}`;
     };
 
     const render = () => {
       if (renderedLines > 0) {
         process.stdout.write(`\x1b[${renderedLines}A\x1b[J`);
       }
+      const controls = [
+        '↑/↓ move',
+        'Enter switch',
+        'h handoff',
+        ...(onRefresh ? ['r refresh'] : []),
+        ...(onWeightChange ? ['+/- weight'] : []),
+        'Esc cancel',
+      ].join(' · ');
       const lines = [
-        'Select Antigravity account (↑/↓ move, Enter switch, Esc cancel):',
+        `Select Antigravity account (${controls}):`,
         ...rows.map((r, i) => formatRow(r, i)),
+        ...(busyNote ? [`  ${busyNote}`] : []),
       ];
       process.stdout.write(`${lines.join('\n')}\n`);
       renderedLines = lines.length;
@@ -1365,25 +1428,67 @@ async function promptAccountPicker(rows) {
       stdin.pause();
     };
 
-    const onData = (buf) => {
+    const onData = async (buf) => {
       const key = buf.toString('utf8');
       if (key === '\x03' || key === 'q' || key === '\x1b') {
         cleanup();
         rejectPromise(new Error('Switch cancelled.'));
         return;
       }
+      if (busy) return;
       if (key === '\r' || key === '\n') {
         cleanup();
-        resolvePromise(rows[selected]);
+        resolvePromise({ account: rows[selected], handoff: false });
+        return;
+      }
+      if (key === 'h' || key === 'H') {
+        cleanup();
+        resolvePromise({ account: rows[selected], handoff: true });
         return;
       }
       if (key === '\x1b[A' || key === 'k') {
         selected = (selected - 1 + rows.length) % rows.length;
+        busyNote = '';
         render();
         return;
       }
       if (key === '\x1b[B' || key === 'j') {
         selected = (selected + 1) % rows.length;
+        busyNote = '';
+        render();
+        return;
+      }
+      if ((key === '+' || key === '=' || key === '-' || key === '_') && onWeightChange) {
+        const cur = rows[selected];
+        const delta = key === '+' || key === '=' ? 10 : -10;
+        const nextWt = Math.max(0, Math.min(100, (Number(cur.weight) || 0) + delta));
+        try {
+          rows = await onWeightChange(cur.alias, nextWt);
+          const idx = rows.findIndex((r) => r.id === cur.id);
+          if (idx >= 0) selected = idx;
+          busyNote = `Updated weight for "${cur.alias}" -> ${nextWt === 0 ? '0 (manual only)' : nextWt}`;
+        } catch (err) {
+          busyNote = `Weight update failed: ${err?.message || 'error'}`;
+        }
+        render();
+        return;
+      }
+      if ((key === 'r' || key === 'R') && onRefresh) {
+        const curId = rows[selected]?.id;
+        busy = true;
+        busyNote = 'Refreshing live quotas...';
+        render();
+        try {
+          const updated = await onRefresh();
+          rows = updated.rows;
+          const idx = rows.findIndex((r) => r.id === curId);
+          if (idx >= 0) selected = idx;
+          busyNote = `Refreshed ${updated.refreshedCount} account(s)${updated.failedCount ? ` (${updated.failedCount} failed)` : ''}.`;
+        } catch (err) {
+          busyNote = `Refresh failed: ${err?.message || 'error'}`;
+        } finally {
+          busy = false;
+        }
         render();
       }
     };
@@ -1395,20 +1500,40 @@ async function promptAccountPicker(rows) {
   });
 }
 
-function detectRecentSessionFamily(cwd, startedAt) {
+function detectRecentSessionInfo(cwd, startedAt) {
   try {
     const normCwd = resolve(cwd);
     const sessions = listSessions();
     const match = sessions.find(
       (s) => s?.cwd && resolve(s.cwd) === normCwd && Number(s.updatedAt || 0) >= startedAt - 15_000,
     );
-    if (match?.model) {
-      return detectQuotaFamilyFromModel(match.model);
+    if (match) {
+      return {
+        sessionId: match.sessionId && !match.sessionId.startsWith('local-') ? match.sessionId : null,
+        family: match.model ? detectQuotaFamilyFromModel(match.model) : 'auto',
+      };
     }
   } catch {
     // Fall back to auto family.
   }
-  return 'auto';
+  return { sessionId: null, family: 'auto' };
+}
+
+async function confirmAutoHandoffPrompt({ fromAlias, toAlias, family }) {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) return true;
+  if (/^(?:1|true|yes)$/i.test(String(process.env.AGY_BAR_AUTO_HANDOFF_NO_CONFIRM || '').trim())) return true;
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const ans = await rl.question(
+      `agy-bar: "${fromAlias}" hit ${family || 'quota'} limit. Switch -> "${toAlias}" and resume with handoff? [Y/n]: `,
+    );
+    const cleaned = ans.trim().toLowerCase();
+    return cleaned === '' || cleaned === 'y' || cleaned === 'yes';
+  } catch {
+    return false;
+  } finally {
+    rl.close();
+  }
 }
 
 async function runManagedAgy(rawArgs) {
@@ -1422,27 +1547,62 @@ async function runManagedAgy(rawArgs) {
     ? ({ family = 'auto' } = {}) => maybeAutoSwitchAccount({ family })
     : null;
 
+  // Priority 1: Always honor explicit TUI `/swap` staged handoffs (zero false triggers).
+  const pendingHandoffHook = () => {
+    const pending = consumePendingHandoff({ cwd: process.cwd() });
+    if (!pending?.toAlias) return null;
+    if (pending.toId) visitedAccountIds.add(pending.toId);
+    const handoff = prepareHandoff({
+      cwd: process.cwd(),
+      conversationId: pending.conversationId || null,
+      fromAlias: pending.fromAlias || null,
+      targetAlias: pending.toAlias,
+    });
+    return {
+      resume: true,
+      explicit: true,
+      prompt: handoff.prompt,
+      savedPath: handoff.savedPath,
+      fromAlias: pending.fromAlias || null,
+      toAlias: pending.toAlias,
+      family: pending.family || 'auto',
+    };
+  };
+
+  // Priority 2: Implicit autoHandoff when exiting on a LIMITED account (with interactive [Y/n] confirmation guard).
   const autoHandoffHook = autoHandoffEnabled
-    ? ({ startedAt, family }) => {
-        const effectiveFamily = family || detectRecentSessionFamily(process.cwd(), startedAt);
-        const sw = maybeAutoSwitchAccount({
+    ? async ({ startedAt, family }) => {
+        const recent = detectRecentSessionInfo(process.cwd(), startedAt);
+        const effectiveFamily = family || recent.family;
+        const candidate = findAutoSwitchCandidate({
           family: effectiveFamily,
           excludeIds: [...visitedAccountIds],
         });
-        if (!sw?.switched) return null;
-        if (sw.fromId) visitedAccountIds.add(sw.fromId);
-        if (sw.toId) visitedAccountIds.add(sw.toId);
+        if (!candidate?.shouldSwitch) return null;
+
+        const ok = await confirmAutoHandoffPrompt({
+          fromAlias: candidate.fromAlias,
+          toAlias: candidate.toAlias,
+          family: effectiveFamily,
+        });
+        if (!ok) return null;
+
+        const sw = switchToAccount(candidate.toAlias);
+        if (candidate.fromId) visitedAccountIds.add(candidate.fromId);
+        if (sw.account?.id) visitedAccountIds.add(sw.account.id);
         const handoff = prepareHandoff({
           cwd: process.cwd(),
-          fromAlias: sw.fromAlias,
-          targetAlias: sw.toAlias,
+          conversationId: recent.sessionId || null,
+          fromAlias: candidate.fromAlias,
+          targetAlias: sw.account.alias,
         });
         return {
           resume: true,
+          explicit: false,
           prompt: handoff.prompt,
           savedPath: handoff.savedPath,
-          fromAlias: sw.fromAlias,
-          toAlias: sw.toAlias,
+          fromAlias: candidate.fromAlias,
+          toAlias: sw.account.alias,
           family: effectiveFamily,
         };
       }
@@ -1452,6 +1612,7 @@ async function runManagedAgy(rawArgs) {
     proxyConfig: cfg.proxy,
     syncAccount: syncActiveAccountBeforeLaunch,
     autoSwitchAccount,
+    pendingHandoffHook,
     autoHandoffHook,
   });
 }
@@ -1484,16 +1645,50 @@ async function runPostSwitchHandoff({ fromAlias, targetAlias, printOnly = false 
 async function handleSwitchCommand(args) {
   const { flags, positional } = parseFlags(args);
   const targetArg = positional[0] || null;
+  const cfg = loadConfig();
+
+  if (flags.refresh) {
+    const proxyOverride = flags.proxy ? validateProxyUrl(flags.proxy).url : undefined;
+    const summary = await refreshAccountQuotas({
+      proxyConfig: cfg.proxy,
+      proxyUrl: flags.noProxy ? null : proxyOverride,
+      noProxy: Boolean(flags.noProxy),
+    });
+    console.log(
+      `Refreshed ${summary.refreshed.length} account(s)${summary.failed.length ? ` (${summary.failed.length} failed)` : ''}.`,
+    );
+  }
+
   const rows = listAccountsWithQuota();
   if (rows.length === 0) {
-    throw new Error('No saved accounts yet. Run "agy-bar account save <alias>" first.');
+    throw new Error('No saved accounts yet. Run "agy-bar account save <alias>" or "agy-bar account add" first.');
   }
 
   let targetAlias = targetArg;
   let pickedInfo = null;
+  let wantHandoff = Boolean(flags.handoff);
   if (!targetAlias) {
-    const chosen = await promptAccountPicker(rows);
-    targetAlias = chosen.alias;
+    const chosen = await promptAccountPicker(rows, {
+      onRefresh: async () => {
+        const proxyOverride = flags.proxy ? validateProxyUrl(flags.proxy).url : undefined;
+        const summary = await refreshAccountQuotas({
+          proxyConfig: cfg.proxy,
+          proxyUrl: flags.noProxy ? null : proxyOverride,
+          noProxy: Boolean(flags.noProxy),
+        });
+        return {
+          rows: listAccountsWithQuota(),
+          refreshedCount: summary.refreshed.length,
+          failedCount: summary.failed.length,
+        };
+      },
+      onWeightChange: async (alias, nextWt) => {
+        setAccountWeight(alias, nextWt);
+        return listAccountsWithQuota();
+      },
+    });
+    targetAlias = chosen.account.alias;
+    if (chosen.handoff) wantHandoff = true;
   } else if (targetAlias.toLowerCase() === 'next') {
     const state = readActiveAccountState();
     pickedInfo = pickNextBestAccount(rows, {
@@ -1502,10 +1697,23 @@ async function handleSwitchCommand(args) {
     });
     if (!pickedInfo?.account) {
       throw new Error(
-        'No auto-selectable accounts available (all other accounts have weight 0 / manual-only). Use "agy-bar switch <alias>" or set a weight with "agy-bar account weight <alias> <1-100>".',
+        'No auto-selectable accounts available (remaining accounts are revoked or weight 0 / manual-only). Use "agy-bar switch <alias>" or adjust weights with "agy-bar account weight <alias> <1-100>".',
       );
     }
     targetAlias = pickedInfo.account.alias;
+  } else {
+    const resolved = resolveAccountTargetFromRows(rows, targetAlias);
+    if (resolved.ambiguous.length > 0) {
+      const choices = resolved.ambiguous
+        .map((r) => `[${rows.findIndex((x) => x.id === r.id) + 1}] ${r.alias}`)
+        .join(', ');
+      throw new Error(`Ambiguous account prefix "${targetAlias}" — matches: ${choices}`);
+    }
+    if (!resolved.account) {
+      const choices = rows.map((r, i) => `[${i + 1}] ${r.alias}`).join(', ');
+      throw new Error(`Account "${targetAlias}" not found. Saved accounts: ${choices}`);
+    }
+    targetAlias = resolved.account.alias;
   }
 
   const res = switchToAccount(targetAlias);
@@ -1516,7 +1724,7 @@ async function handleSwitchCommand(args) {
   console.log(
     `Switched active account -> ${res.account.alias}${res.account.maskedEmail ? ` (${res.account.maskedEmail})` : ''}${writebackNote}${limitedNote}`,
   );
-  if (flags.handoff) {
+  if (wantHandoff) {
     await runPostSwitchHandoff({
       fromAlias: res.fromAlias,
       targetAlias: res.account.alias,
@@ -1648,44 +1856,154 @@ async function handleAccountCommand(args) {
     console.log(
       `${res.action === 'updated' ? 'Updated' : 'Saved'} account "${res.account.alias}"${res.account.maskedEmail ? ` (${res.account.maskedEmail})` : ''} [weight=${res.account.weight}, ${res.account.storageBackend}, read from ${res.source}].`,
     );
+    if (flags.refresh) {
+      const cfg = loadConfig();
+      const proxyOverride = flags.proxy ? validateProxyUrl(flags.proxy).url : undefined;
+      const summary = await refreshAccountQuotas({
+        targets: [res.account.alias],
+        proxyConfig: cfg.proxy,
+        proxyUrl: flags.noProxy ? null : proxyOverride,
+        noProxy: Boolean(flags.noProxy),
+      });
+      if (summary.refreshed[0]) {
+        const info = summary.refreshed[0];
+        console.log(`Synced live quota for "${info.alias}"${info.tier ? ` [${info.tier}]` : ''} (${info.bucketsUpdated.join(', ')}).`);
+      } else if (summary.failed[0]) {
+        console.log(`Note: initial quota refresh failed (${summary.failed[0].error}).`);
+      }
+    }
     return;
   }
 
   if (sub === 'add') {
     const { flags, positional } = parseFlags(rest);
     const alias = positional[0] || null;
-    const { preserved } = prepareForNewAccountLogin();
-    if (preserved?.alias) {
-      console.log(`Preserved current account "${preserved.alias}" in vault and cleared active session.`);
-    } else {
-      console.log('Cleared active Antigravity session.');
-    }
-    console.log('Launching official "agy" for one-time browser sign-in...');
-    console.log('Complete login in your browser, then press Ctrl+C or run "/exit" in agy to finish saving.');
-
     const cfg = loadConfig();
-    await launchAgyWithProxy([], { proxyConfig: cfg.proxy, syncAccount: null });
+    const proxyOverride = flags.proxy ? validateProxyUrl(flags.proxy).url : undefined;
+    const effectiveProxyArg = flags.noProxy ? null : proxyOverride;
 
-    const freshCred = readActiveAgyCredential();
-    if (!freshCred?.raw) {
-      if (preserved?.raw) {
-        restorePreservedLogin(preserved);
-        console.log(`No new login detected — restored previous account${preserved.alias ? ` "${preserved.alias}"` : ''}.`);
-      } else {
-        console.log('No new login detected.');
+    const autoRefreshAdded = async (savedAlias) => {
+      if (flags.noRefresh) return;
+      try {
+        const summary = await refreshAccountQuotas({
+          targets: [savedAlias],
+          proxyConfig: cfg.proxy,
+          proxyUrl: effectiveProxyArg,
+          noProxy: Boolean(flags.noProxy),
+        });
+        if (summary.refreshed[0]) {
+          const info = summary.refreshed[0];
+          const rows = listAccountsWithQuota();
+          const row = rows.find((r) => r.id === info.id);
+          const wtNote = row ? `, weight=${row.weight}` : '';
+          console.log(
+            `Synced live quota for "${info.alias}"${info.tier ? ` [${info.tier}]` : ''}${wtNote} (${info.bucketsUpdated.join(', ')}).`,
+          );
+        } else if (summary.failed[0]) {
+          console.log(`Note: account saved, but live quota check failed (${summary.failed[0].error}).`);
+        }
+      } catch (err) {
+        console.log(`Note: account saved, but live quota check failed (${err?.message || 'error'}).`);
       }
+    };
+
+    // Mode 1: Direct refresh_token / JSON paste onboarding (--token <value|->).
+    if (flags.token !== undefined) {
+      let rawToken = flags.token;
+      if (rawToken === '-') {
+        rawToken = readFileSync(0, 'utf8').trim();
+      }
+      let effectiveProxy = effectiveProxyArg;
+      if (effectiveProxy === undefined && !flags.noProxy) {
+        const resolved = await resolveEffectiveProxy(cfg.proxy, { noProxy: false });
+        effectiveProxy = resolved.active ? resolved.url : null;
+      }
+      const exchanged = await exchangeRefreshTokenToCredential(rawToken, {
+        proxyUrl: effectiveProxy,
+      });
+      const res = saveRawAccountCredential(exchanged.rawSecret, {
+        alias,
+        weight: flags.weight !== undefined ? Number(flags.weight) : undefined,
+        rawEmail: exchanged.email,
+        maskedEmail: exchanged.maskedEmail,
+        emailHash: exchanged.emailHash,
+        force: Boolean(flags.force),
+        storage: flags.storage || 'auto',
+        activate: Boolean(flags.activate),
+      });
+      console.log(
+        `${res.action === 'updated' ? 'Updated' : 'Added'} account "${res.account.alias}"${res.account.maskedEmail ? ` (${res.account.maskedEmail})` : ''} [weight=${res.account.weight}, ${res.account.storageBackend}]${res.activated ? ' (activated)' : ' (current active account untouched)'}.`,
+      );
+      await autoRefreshAdded(res.account.alias);
       return;
     }
 
-    const res = saveCurrentAccount({
+    // Mode 2: Legacy --via-agy flow (preserves current login, spawns official agy).
+    if (flags.viaAgy) {
+      const { preserved } = prepareForNewAccountLogin();
+      if (preserved?.alias) {
+        console.log(`Preserved current account "${preserved.alias}" in vault and cleared active session.`);
+      } else {
+        console.log('Cleared active Antigravity session.');
+      }
+      console.log('Launching official "agy" for one-time browser sign-in...');
+      console.log('Complete login in your browser, then press Ctrl+C or run "/exit" in agy to finish saving.');
+
+      await launchAgyWithProxy([], { proxyConfig: cfg.proxy, syncAccount: null });
+
+      const freshCred = readActiveAgyCredential();
+      if (!freshCred?.raw) {
+        if (preserved?.raw) {
+          restorePreservedLogin(preserved);
+          console.log(`No new login detected — restored previous account${preserved.alias ? ` "${preserved.alias}"` : ''}.`);
+        } else {
+          console.log('No new login detected.');
+        }
+        return;
+      }
+
+      const res = saveCurrentAccount({
+        alias,
+        weight: flags.weight !== undefined ? Number(flags.weight) : undefined,
+        force: Boolean(flags.force),
+        storage: flags.storage || 'auto',
+      });
+      console.log(
+        `Captured & activated account "${res.account.alias}"${res.account.maskedEmail ? ` (${res.account.maskedEmail})` : ''} [weight=${res.account.weight}, ${res.account.storageBackend}].`,
+      );
+      await autoRefreshAdded(res.account.alias);
+      return;
+    }
+
+    // Mode 3 (Default): Standalone local OAuth callback (never clears active Keychain or interrupts running agy tabs).
+    const oauthRes = await runLocalOAuthLogin({
+      proxyConfig: cfg.proxy,
+      proxyUrl: effectiveProxyArg,
+      noProxy: Boolean(flags.noProxy),
+      openBrowser: !flags.noBrowser,
+      onUrl: ({ url, proxyUsed }) => {
+        console.log(
+          `Opening browser for one-time Google sign-in${proxyUsed ? ' (token exchange via local proxy)' : ''}...`,
+        );
+        console.log('Your currently active agy session is untouched. Waiting for callback (Ctrl+C to cancel)...');
+        console.log(`If the browser did not open, visit:\n  ${url}`);
+      },
+    });
+
+    const res = saveRawAccountCredential(oauthRes.rawSecret, {
       alias,
       weight: flags.weight !== undefined ? Number(flags.weight) : undefined,
+      rawEmail: oauthRes.email,
+      maskedEmail: oauthRes.maskedEmail,
+      emailHash: oauthRes.emailHash,
       force: Boolean(flags.force),
       storage: flags.storage || 'auto',
+      activate: Boolean(flags.activate),
     });
     console.log(
-      `Captured & activated account "${res.account.alias}"${res.account.maskedEmail ? ` (${res.account.maskedEmail})` : ''} [weight=${res.account.weight}, ${res.account.storageBackend}].`,
+      `${res.action === 'updated' ? 'Updated' : 'Added'} account "${res.account.alias}"${res.account.maskedEmail ? ` (${res.account.maskedEmail})` : ''} [weight=${res.account.weight}, ${res.account.storageBackend}]${res.activated ? ' (activated)' : ' (active account unchanged — switch anytime with "agy-bar switch" or "/swap")'}.`,
     );
+    await autoRefreshAdded(res.account.alias);
     return;
   }
 
@@ -1700,8 +2018,21 @@ async function handleAccountCommand(args) {
       storage: flags.storage || 'auto',
     });
 
+    let refreshSummary = null;
+    if (!res.dryRun && flags.refresh && (res.imported.length > 0 || res.updated.length > 0)) {
+      const cfg = loadConfig();
+      const proxyOverride = flags.proxy ? validateProxyUrl(flags.proxy).url : undefined;
+      const aliases = [...res.imported, ...res.updated].map((item) => item.alias);
+      refreshSummary = await refreshAccountQuotas({
+        targets: aliases,
+        proxyConfig: cfg.proxy,
+        proxyUrl: flags.noProxy ? null : proxyOverride,
+        noProxy: Boolean(flags.noProxy),
+      });
+    }
+
     if (flags.json) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify(refreshSummary ? { ...res, refresh: refreshSummary } : res, null, 2));
       return;
     }
 
@@ -1736,6 +2067,14 @@ async function handleAccountCommand(args) {
     }
     for (const s of res.skipped) {
       console.log(`  - skipped ${s.alias || s.file || 'entry'}${s.maskedEmail ? ` (${s.maskedEmail})` : ''}: ${s.reason}`);
+    }
+    if (refreshSummary) {
+      console.log(
+        `Refreshed ${refreshSummary.refreshed.length} imported account(s)${refreshSummary.failed.length ? ` (${refreshSummary.failed.length} failed)` : ''}.`,
+      );
+      for (const fail of refreshSummary.failed) {
+        console.log(`  ✗ ${fail.alias}: ${fail.error}`);
+      }
     }
     console.log('Run "agy-bar account ls" to inspect quotas, or "agy-bar switch" to switch without a browser.');
     return;

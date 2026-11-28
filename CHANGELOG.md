@@ -2,6 +2,22 @@
 
 All notable changes to **agy-bar** are documented here.
 
+## [1.5.0] - 2026-11-28
+
+### Added & Improved
+- **Zero-Token Inline `/swap` & Exact-Session Seamless Handoff (`src/tui-hook.mjs`, `skills/swap/SKILL.md`, `src/handoff.mjs`, `src/proxy.mjs`, `bin/agy-bar.mjs`)**:
+  - Added native `/swap [alias|#|prefix|next|ls]` slash skill & zero-token `PreInvocation` hook interception (plus `/agy-bar swap|switch` & `!swap` aliases) so you can inspect numbered accounts (`/swap ls` or `/swap ?`) and switch by exact alias, list number (`/swap 2`), or unique prefix (`/swap cl`) directly inside `agy` CLI TUI with **0 tokens / 0 model calls**, with a compact roster footer listing all saved accounts after each switch.
+  - `/swap` automatically detects the active model family from `payload.modelName`, switches the OS credential, and stages a one-shot exact-session `handoffs/pending.json` marker tied to `payload.conversationId` + `cwd`. Typing `/exit` (under `agy` shell hook / `agy-bar run`) immediately resumes **that exact tab's conversation** on the new account — even when multiple `agy` tabs share the same repository.
+  - Added an interactive `[Y/n]` confirmation prompt on implicit `autoHandoff` exits (when exiting a `0%` LIMITED session without having explicitly run `/swap`) so quitting at the end of a workday never accidentally relaunches `agy` and burns another account's quota.
+- **Zero-Disruption Standalone OAuth Onboarding, Tier Weights & Revoked-Account Tracking (`src/account-oauth.mjs`, `src/account-store.mjs`, `src/account-refresh.mjs`, `src/account-quota.mjs`)**:
+  - Upgraded `agy-bar account add [alias]` to run a standalone PKCE loopback OAuth flow on `127.0.0.1` (proxying token exchange via your no-TUN proxy) **without clearing your active OS Keychain or interrupting running `agy` terminals**, automatically fetching live tier & 5h/7d quotas immediately after capture (keep `--via-agy` as optional fallback, plus new `--token <refresh_token|json|->` headless fast onboarding and `--activate` / `--no-browser` / `--no-refresh`).
+  - Added `--refresh` convenience flag to `agy-bar account save`, `agy-bar account import`, and `agy-bar switch`.
+  - Introduced sensible tier-aware default weights (`ULTRA=80`, `PRO=60`, `FREE=20`) for uncustomized default slots (preserving all explicit user weights).
+  - Persisted `authStatus: "revoked"` (`REVOKED` badge in `account ls`) whenever OAuth token refresh hits `invalid_grant` / revocation, automatically excluding dead accounts from `switch next`, `/swap`, `SWAP→`, `autoSwitchOnLimit`, and `autoHandoff` until re-authenticated.
+- **Session-Locked `@alias` Account Visibility & Upgraded One-Stop Interactive Picker (`src/statusline.mjs`, `src/telemetry.mjs`, `src/render.mjs`, `src/monitor.mjs`, `src/config.mjs`, `bin/agy-bar.mjs`)**:
+  - Statusline Line 1 (`show.account`, auto-shown only when ≥2 accounts exist in vault) and `agy-bar monitor` (`Acct` column) now display each window's **session-locked `@alias`**, so concurrent `agy` terminals running different accounts never get confused.
+  - Upgraded the interactive `agy-bar switch` picker with single-key shortcuts: `Enter` switch, `h` switch + handoff, `r` live quota refresh in place, and `+`/`-` adjust priority weight by ±10.
+
 ## [1.4.0] - 2026-11-28
 
 ### Added

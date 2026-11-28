@@ -211,16 +211,17 @@ agy-bar proxy hook              # Opt in so plain `agy` auto-uses local proxy (r
 agy-bar run -c                  # Launch `agy -c` through local proxy without modifying ~/.zshrc
 agy-bar proxy set 127.0.0.1:7897
 
-# Browser-free multi-account vault & passive CLI quota management (opt-in, macOS/Linux/Windows)
-agy-bar account save work       # Snapshot current logged-in agy account into OS keyring (or 0600 fallback)
-agy-bar account add alt1        # Preserve current slot, run one-time official `agy` OAuth, and capture new slot
-agy-bar account import          # Import existing accounts from Cockpit Tools (~/.cockpit_tools) or an exported JSON file
-agy-bar account ls [--refresh] [--json]  # Show all saved accounts, weights, 5h/7d gauges, READY/LOW/LIMITED & reset timers
-agy-bar account refresh [alias...]       # Optional manual live quota & tier refresh via local proxy (zero background polling)
-agy-bar account weight main 100 alt1 80 free 0  # Set priority weights (higher = picked first; 0 = manual only)
-agy-bar switch [alias|next]     # Instant browser-free switch (arrow-key picker when omitted; auto-pick best with `next`)
+# Browser-free multi-account vault & CLI quota management (opt-in, macOS/Linux/Windows)
+agy-bar account save work [--refresh]   # Snapshot current logged-in agy account into OS keyring (or 0600 fallback)
+agy-bar account add alt1                # Standalone local OAuth sign-in (never wipes active Keychain, auto-fetches quota & tier); or --token <refresh_token> / --via-agy
+agy-bar account import [--refresh]      # Import existing accounts from Cockpit Tools (~/.cockpit_tools) or JSON + optional live refresh
+agy-bar account ls [--refresh] [--json] # Show all saved accounts, tier weights, 5h/7d gauges, READY/LOW/LIMITED/REVOKED & reset timers
+agy-bar account refresh [alias...]      # Manual live quota & tier refresh via local proxy (persists REVOKED status on invalid_grant)
+agy-bar account weight main 100 alt1 80 free 0  # Set priority weights (defaults: ULTRA=80, PRO=60, FREE=20; 0 = manual only)
+agy-bar switch [alias|next] [--refresh] # One-stop interactive picker (↑/↓ select, Enter switch, h handoff, r refresh, +/- weight)
+# Or inside agy CLI TUI (0 tokens): type `/swap [alias|next]`, then `/exit` to resume that exact session on the new account!
 agy-bar switch next --family claude --handoff  # Switch to best READY Claude account + launch `agy -i` with deep handoff (artifacts + git + transcript)
-agy-bar config set autoSwitchOnLimit on autoHandoff on  # Optional: auto-skip LIMITED accounts on launch & auto-resume on /exit after hitting 0%
+agy-bar config set autoSwitchOnLimit on autoHandoff on  # Optional: auto-skip LIMITED accounts on launch & confirmed [Y/n] auto-resume on /exit after hitting 0%
 agy-bar account backup vault.enc.json          # AES-256-GCM encrypted backup (restore with `agy-bar account restore`)
 
 # Stats, zero-token TUI hook, pricing, monitor, tab title & debug

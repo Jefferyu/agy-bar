@@ -15,7 +15,7 @@ import {
   runDoctor,
   uninstallAgyBar,
 } from '../src/installer.mjs';
-import { targetSkillPath, targetStatsSkillPath } from '../src/skill.mjs';
+import { targetSkillPath, targetStatsSkillPath, targetSwapSkillPath } from '../src/skill.mjs';
 import { agyHooksPath, TUI_HOOK_NAME } from '../src/tui-hook.mjs';
 
 test('buildCommand generates shell-safe commands for POSIX and Windows', () => {
@@ -66,6 +66,7 @@ test('install, upgrade, doctor, and uninstall preserve unrelated settings and re
     assert.ok(existsSync(installed.scriptPath));
     assert.ok(existsSync(targetSkillPath(fakeHome)));
     assert.ok(existsSync(targetStatsSkillPath(fakeHome)));
+    assert.ok(existsSync(targetSwapSkillPath(fakeHome)));
     assert.equal(installed.tuiHook?.installed, true);
     assert.equal(installed.tuiHook?.enabled, true);
     assert.ok(existsSync(agyHooksPath(fakeHome)));
@@ -111,6 +112,7 @@ test('install, upgrade, doctor, and uninstall preserve unrelated settings and re
     assert.ok(!existsSync(agyHooksPath(fakeHome)));
     assert.ok(!existsSync(targetSkillPath(fakeHome)));
     assert.ok(!existsSync(targetStatsSkillPath(fakeHome)));
+    assert.ok(!existsSync(targetSwapSkillPath(fakeHome)));
 
     const afterUninstall = JSON.parse(readFileSync(settingsFile, 'utf8'));
     assert.deepEqual(afterUninstall.statusLine, {
@@ -261,7 +263,7 @@ test('Windows install and runDoctor recognize Base64-encoded statusLine command'
     assert.equal(settingsCheck?.ok, true);
     const titleCheck = report.checks.find((c) => c.name === 'AGY native title');
     assert.equal(titleCheck?.ok, true);
-    const tuiHookCheck = report.checks.find((c) => c.name === 'Zero-token TUI hook (/stats)');
+    const tuiHookCheck = report.checks.find((c) => c.name === 'Zero-token TUI hook (/stats, /swap)');
     assert.equal(tuiHookCheck?.ok, true);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });

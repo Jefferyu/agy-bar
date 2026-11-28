@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeSwapHint } from './account-quota.mjs';
-import { readActiveAccountState } from './account-store.mjs';
+import { readAccountIndex, readActiveAccountState } from './account-store.mjs';
 import { classifyAgentActivity, extractNativeCostUsd } from './agent-state.mjs';
 import { sanitizeText } from './ansi.mjs';
 import { loadConfig } from './config.mjs';
@@ -33,14 +33,41 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
     const now = Date.now();
     maybeCaptureRedactedPayload(payload);
     const activeAccountState = readActiveAccountState();
+    const accountIndex = readAccountIndex();
+    const prevSession = peekSessionState(payload);
+
+    // Resolve and stick this window's owning account (ground-truth payload email match -> sticky session -> active fallback).
+    let sessionAccount = null;
+    if (accountIndex.accounts.length > 0) {
+      const liveAccountKey = extractAccountKey(payload, { fallbackAccountKey: null });
+      if (liveAccountKey && liveAccountKey !== 'default') {
+        const byEmail = accountIndex.accounts.find(
+          (a) => a.emailHash === liveAccountKey || a.quotaKey === liveAccountKey,
+        );
+        if (byEmail) sessionAccount = { id: byEmail.id, alias: byEmail.alias, quotaKey: byEmail.quotaKey };
+      }
+      if (!sessionAccount && prevSession?.accountId) {
+        const sticky = accountIndex.accounts.find((a) => a.id === prevSession.accountId);
+        if (sticky) sessionAccount = { id: sticky.id, alias: sticky.alias, quotaKey: sticky.quotaKey };
+      }
+      if (!sessionAccount && prevSession?.accountAlias) {
+        sessionAccount = { id: prevSession.accountId || null, alias: prevSession.accountAlias, quotaKey: null };
+      }
+      if (!sessionAccount && activeAccountState?.activeAccountId) {
+        const activeSlot = accountIndex.accounts.find((a) => a.id === activeAccountState.activeAccountId);
+        if (activeSlot) sessionAccount = { id: activeSlot.id, alias: activeSlot.alias, quotaKey: activeSlot.quotaKey };
+      }
+    }
+
     const syncedQuota = payload?.quota
       ? syncSharedQuota(payload.quota, {
           now,
-          accountKey: extractAccountKey(payload, { fallbackAccountKey: activeAccountState?.activeQuotaKey ?? null }),
+          accountKey: extractAccountKey(payload, {
+            fallbackAccountKey: sessionAccount?.quotaKey ?? activeAccountState?.activeQuotaKey ?? null,
+          }),
         })
       : null;
     const effectivePayload = syncedQuota && syncedQuota !== payload.quota ? { ...payload, quota: syncedQuota } : payload;
-    const prevSession = peekSessionState(effectivePayload);
     const cwd = effectivePayload?.workspace?.current_dir || effectivePayload?.cwd || null;
     const wantGitStatus = Boolean(config.show.gitDirty || config.show.gitDiff);
     const canReuseGitStatus = Boolean(
@@ -147,6 +174,7 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
       summaryTitle,
       prevSession,
       tabSync,
+      sessionAccount,
       cacheTtlSec: config.cacheTtlSec,
       enableLedger: config.ledger,
     });
@@ -182,14 +210,17 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
       maybeTriggerBackgroundPricingSync({ enabled: true, now, env });
     }
 
+    const effectiveAccountId = sessionAccount?.id || activeAccountState?.activeAccountId || null;
     const swapHint =
-      config.swapHint !== false && activeAccountState?.activeAccountId
+      config.swapHint !== false && effectiveAccountId
         ? computeSwapHint({
             payload: livePayload,
-            activeAccountId: activeAccountState.activeAccountId,
+            activeAccountId: effectiveAccountId,
             now,
           })
         : null;
+
+    const visibleSessionAccount = accountIndex.accounts.length >= 2 ? sessionAccount : null;
 
     const rendered = renderStatusline(livePayload, {
       config,
@@ -199,6 +230,7 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
       telemetry: effectiveTelemetry,
       usageSummary,
       swapHint,
+      sessionAccount: visibleSessionAccount,
       env,
       themeOptions: { env },
     });

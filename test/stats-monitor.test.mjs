@@ -224,4 +224,18 @@ test('renderMonitorFrame displays active multi-CLI sessions, CJK alignment, cost
   assert.match(mergedMonitor, /5h .*94%/);
   assert.match(mergedMonitor, /7d .*63%/);
   assert.ok(!mergedMonitor.includes('(due)'));
+
+  // Monitor renders Acct column automatically when sessions include accountAlias.
+  const acctMonitor = stripAnsi(
+    renderMonitorFrame(
+      [
+        { sessionId: 's-1', ageMs: 1000, agentState: 'idle', accountAlias: 'ultra1', workspaceName: 'app-a', model: 'Gemini 4 Neon', usedPct: 20 },
+        { sessionId: 's-2', ageMs: 2000, agentState: 'working', accountAlias: 'pro2', workspaceName: 'app-b', model: 'Claude Sonnet', usedPct: 45 },
+      ],
+      { now, color: false, config: { theme: 'slate-dark', colorMode: 'health', barStyle: 'segments', cacheTtlSec: 300, contextWarn: 70, contextDanger: 88, quotaWarn: 25, quotaDanger: 10 } },
+    ),
+  );
+  assert.ok(acctMonitor.includes('Acct'));
+  assert.ok(acctMonitor.includes('@ultra1'));
+  assert.ok(acctMonitor.includes('@pro2'));
 });

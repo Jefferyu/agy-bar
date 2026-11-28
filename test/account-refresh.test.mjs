@@ -3,15 +3,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { listAccountsWithQuota } from '../src/account-quota.mjs';
+import { formatAccountTable, listAccountsWithQuota, pickNextBestAccount } from '../src/account-quota.mjs';
 import {
   ensureFreshAccessToken,
   extractGeminiFromAvailableModels,
   normalizeCloudTier,
+  OAUTH_TOKEN_URL,
   parseQuotaSummaryResponse,
   refreshAccountQuotas,
 } from '../src/account-refresh.mjs';
-import { readAccountSecretById, saveCurrentAccount } from '../src/account-store.mjs';
+import { readAccountSecretById, saveCurrentAccount, setAccountWeight } from '../src/account-store.mjs';
+import { configDir } from '../src/config.mjs';
 import { createMemoryKeyring, writeActiveAgyCredential } from '../src/keyring.mjs';
 
 function makeFakeJwt(claims) {
@@ -226,6 +228,97 @@ test('refreshAccountQuotas refreshes expired OAuth token, caches project 24h, pa
     const freshCheck = await ensureFreshAccessToken(tok2, { httpFn, now });
     assert.equal(freshCheck.accessToken, 'ya29.valid-2');
     assert.equal(freshCheck.refreshedRaw, null);
+
+    // Tier-aware auto-weight: untouched default slots got ULTRA=80 and PRO=60 automatically!
+    assert.equal(r1.weight, 80);
+    assert.equal(r2.weight, 60);
+
+    // Explicit weight override is NEVER overwritten by subsequent refreshes.
+    setAccountWeight('pro2', 95, { baseDir, now });
+    await refreshAccountQuotas({
+      targets: ['pro2'],
+      baseDir,
+      home,
+      keyring,
+      proxyUrl: null,
+      httpFn,
+      jitterMs: 0,
+      now: now + 120_000,
+    });
+    const r2After = listAccountsWithQuota({ baseDir, now: now + 120_000 }).find((r) => r.alias === 'pro2');
+    assert.equal(r2After.weight, 95);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('refreshAccountQuotas persists REVOKED status on invalid_grant and excludes revoked accounts from auto-pick', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-bar-revoked-'));
+  const baseDir = configDir(home);
+  const keyring = createMemoryKeyring();
+  const now = Date.parse('2026-11-28T12:00:00Z');
+
+  try {
+    const expiredRevoked = makeFakeToken({
+      access: 'ya29.dead',
+      refresh: '1//dead-refresh',
+      expiry: '2026-11-28T10:00:00Z',
+      email: 'dead@example.com',
+      sub: 'sub-dead',
+    });
+    writeActiveAgyCredential(expiredRevoked, { home, keyring });
+    saveCurrentAccount({ alias: 'dead-ultra', weight: 100, baseDir, home, keyring, now });
+
+    const validHealthy = makeFakeToken({
+      access: 'ya29.ok',
+      refresh: '1//ok-refresh',
+      expiry: '2026-11-28T14:00:00Z',
+      email: 'alive@example.com',
+      sub: 'sub-alive',
+    });
+    writeActiveAgyCredential(validHealthy, { home, keyring });
+    saveCurrentAccount({ alias: 'alive-pro', weight: 60, baseDir, home, keyring, now });
+
+    const httpFn = async (url) => {
+      if (url === OAUTH_TOKEN_URL) {
+        return {
+          status: 400,
+          json: { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' },
+        };
+      }
+      if (url.endsWith(':loadCodeAssist')) {
+        return { status: 200, json: { cloudaicompanionProject: 'proj-ok', paidTier: { id: 'g1-pro-tier' } } };
+      }
+      if (url.endsWith(':retrieveUserQuotaSummary')) {
+        return {
+          status: 200,
+          json: {
+            groups: [
+              { buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.9, resetTime: '2026-11-28T17:00:00Z' }] },
+            ],
+          },
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const res = await refreshAccountQuotas({ baseDir, home, keyring, proxyUrl: null, httpFn, jitterMs: 0, now });
+    assert.equal(res.failed.length, 1);
+    assert.equal(res.failed[0].alias, 'dead-ultra');
+    assert.equal(res.failed[0].revoked, true);
+
+    const rows = listAccountsWithQuota({ baseDir, now });
+    const deadRow = rows.find((r) => r.alias === 'dead-ultra');
+    assert.equal(deadRow.overallStatus, 'REVOKED');
+    assert.equal(deadRow.authStatus, 'revoked');
+
+    const table = formatAccountTable(rows, { color: false, now });
+    assert.ok(table.includes('REVOKED'));
+    assert.ok(table.includes('re-auth needed: agy-bar account add dead-ultra'));
+
+    // Even with weight 100, dead-ultra is excluded from auto-selection!
+    const pick = pickNextBestAccount(rows, { currentId: null, family: 'gemini' });
+    assert.equal(pick?.account?.alias, 'alive-pro');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

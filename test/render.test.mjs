@@ -452,3 +452,29 @@ test('renders green (ready) with amber 0% when 5h reset passed and 7d has quota,
   assert.match(stripAnsi(blockedLine2), /5h .*0% \(due\)/);
   assert.ok(blockedLine2.includes('\x1b[38;2;248;113;113m0%'));
 });
+
+test('renders @alias session account badge on line 1 when multi-account sessionAccount is provided', () => {
+  const out = renderStatusline(
+    { ...fixtures.geminiNormal, terminal_width: 136, workspace: { current_dir: '/Users/dev/code/agy-bar' } },
+    {
+      config: { theme: 'slate-dark' },
+      color: false,
+      git: { branch: 'main', dirty: false },
+      home: '/Users/dev',
+      sessionAccount: { id: 'acct-1', alias: 'ultra-main' },
+    },
+  );
+  assert.ok(out.split('\n')[0].includes('@ultra-main'));
+
+  const disabled = renderStatusline(
+    { ...fixtures.geminiNormal, terminal_width: 136, workspace: { current_dir: '/Users/dev/code/agy-bar' } },
+    {
+      config: { theme: 'slate-dark', show: { account: false } },
+      color: false,
+      git: { branch: 'main', dirty: false },
+      home: '/Users/dev',
+      sessionAccount: { id: 'acct-1', alias: 'ultra-main' },
+    },
+  );
+  assert.ok(!disabled.split('\n')[0].includes('@ultra-main'));
+});

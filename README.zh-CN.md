@@ -211,16 +211,17 @@ agy-bar proxy hook              # 启用直接敲 `agy` 自动走代理（随时
 agy-bar run -c                  # 不改 ~/.zshrc 直接通过代理启动 `agy -c`
 agy-bar proxy set 127.0.0.1:7897
 
-# 多账号免浏览器无感切换 & CLI 额度管理（纯可选，三端支持 macOS / Linux / Windows，0 私有 API）
-agy-bar account save work       # 收录当前已登录的 agy 账号至系统钥匙串（无头环境自动降级 0600 文件）
-agy-bar account add alt1        # 保存当前号 → 调官方 `agy` 完成一次 OAuth 登录并自动收录新号
-agy-bar account import          # 一键导入 Cockpit Tools（~/.cockpit_tools）现有账号或导出的 JSON 文件
-agy-bar account ls [--refresh] [--json]  # 查看全部账号的权重、Gemini / Claude 5h/7d 额度条、READY/LOW/LIMITED 与解锁倒计时
-agy-bar account refresh [别名...]        # 手动一键走本地代理拉取全部/指定账号的最新实时 5h/7d 额度与订阅等级（零后台轮询）
-agy-bar account weight main 100 alt1 80 free 0  # 设置账号调用优先级权重（数值越大越优先；0 = 仅手动切换，不参与自动切号）
-agy-bar switch [alias|next]     # 免浏览器秒切账号（无参数弹出方向键选择器；`next` 自动挑选最充裕账号）
+# 多账号免浏览器无感切换 & CLI 额度管理（纯可选，三端支持 macOS / Linux / Windows）
+agy-bar account save work [--refresh]   # 收录当前已登录的 agy 账号至系统钥匙串（无头环境自动降级 0600 文件）
+agy-bar account add alt1                # 独立本地 OAuth 回调上号（不动当前活跃钥匙串、免开关 agy、入库自动拉取实时额度与等级）；也支持 --token <refresh_token> / --via-agy
+agy-bar account import [--refresh]      # 一键导入 Cockpit Tools（~/.cockpit_tools）现有账号或导出的 JSON 文件，可选立即刷新额度
+agy-bar account ls [--refresh] [--json] # 查看全部账号的权重、Gemini / Claude 5h/7d 额度条、READY/LOW/LIMITED/REVOKED 与解锁倒计时
+agy-bar account refresh [别名...]       # 手动一键走本地代理拉取最新实时 5h/7d 额度与订阅等级（失效号自动标红 REVOKED 并踢出自动切号池）
+agy-bar account weight main 100 alt1 80 free 0  # 设置账号调用优先级权重（默认按等级 ULTRA=80 / PRO=60 / FREE=20；0 = 仅手动切换）
+agy-bar switch [alias|next] [--refresh] # 一站式交互切号面板（↑/↓ 选号、Enter 切号、h 切号并续跑、r 实时刷额度、+/- 调权重）
+# 或直接在 agy TUI 对话框敲 `/swap [alias|next]`（0 token）→ 敲 `/exit` 立刻按当前精确会话 ID 原地无缝续跑！
 agy-bar switch next --family claude --handoff  # 自动切至最充裕的 Claude 账号并携深度上下文（任务工件 + git + 对话进展）启动新 `agy -i`
-agy-bar config set autoSwitchOnLimit on autoHandoff on  # 可选：新开 `agy` 自动跳过限额号 + 限额敲 `/exit` 后原地自动切号续跑
+agy-bar config set autoSwitchOnLimit on autoHandoff on  # 可选：新开 `agy` 自动跳过限额号 + 限额敲 `/exit` 时弹出 [Y/n] 确认原地续跑防误触
 agy-bar account backup vault.enc.json          # 导出 AES-256-GCM 加密备份（恢复：`agy-bar account restore`）
 
 # 统计、零 Token TUI Hook、定价、监视面板、标签标题与抓包调试

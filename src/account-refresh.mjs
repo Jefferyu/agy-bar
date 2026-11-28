@@ -5,6 +5,7 @@ import { connect as tlsConnect } from 'node:tls';
 import { createGunzip, createInflate } from 'node:zlib';
 import {
   decodeGoKeyringValue,
+  markAccountAuthStatus,
   readAccountIndex,
   readAccountSecretById,
   resolveAccountTarget,
@@ -21,7 +22,7 @@ export const CLOUDCODE_ENDPOINTS = Object.freeze({
   gcp: 'https://cloudcode-pa.googleapis.com/v1internal:',
 });
 
-const OAUTH_CLIENTS = Object.freeze({
+export const OAUTH_CLIENTS = Object.freeze({
   consumer: Object.freeze({
     clientId: '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com',
     clientSecret: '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',
@@ -233,6 +234,16 @@ export async function httpRequestJsonWithProxy(
   });
 }
 
+export function isRevokedOAuthResponse(res) {
+  if (!res || typeof res !== 'object') return false;
+  const errCode = String(res?.json?.error?.status || res?.json?.error || '').toLowerCase();
+  const errDesc = String(res?.json?.error_description || res?.json?.error?.message || '').toLowerCase();
+  if (errCode === 'invalid_grant' || errCode === 'unauthorized_client') return true;
+  if (errDesc.includes('expired or revoked') || errDesc.includes('token has been revoked') || errDesc.includes('invalid_grant')) {
+    return true;
+  }
+  return false;
+}
 function sanitizeErrorSnippet(res) {
   const errMsg = res?.json?.error?.message || res?.json?.error_description || res?.json?.error || '';
   if (typeof errMsg === 'string' && errMsg.trim()) {
@@ -385,7 +396,11 @@ export async function ensureFreshAccessToken(
   });
 
   if (res.status < 200 || res.status >= 300 || !res.json?.access_token) {
-    throw new Error(`OAuth token refresh failed (${sanitizeErrorSnippet(res)})`);
+    const err = new Error(`OAuth token refresh failed (${sanitizeErrorSnippet(res)})`);
+    if (isRevokedOAuthResponse(res)) {
+      err.isRevoked = true;
+    }
+    throw err;
   }
 
   const nextAccess = String(res.json.access_token).trim();
@@ -627,10 +642,24 @@ export async function refreshAccountQuotas({
       });
       refreshed.push(info);
     } catch (err) {
+      const revoked = Boolean(err?.isRevoked);
+      if (revoked) {
+        try {
+          markAccountAuthStatus(slot.id, {
+            authStatus: 'revoked',
+            authError: err?.message || 'OAuth refresh token revoked',
+            baseDir,
+            now,
+          });
+        } catch {
+          // Non-fatal metadata write failure.
+        }
+      }
       failed.push({
         id: slot.id,
         alias: slot.alias,
         maskedEmail: slot.maskedEmail || null,
+        revoked,
         error: err?.message || 'Refresh failed',
       });
     }

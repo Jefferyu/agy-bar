@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 export const SKILL_MARKER = '<!-- agy-bar: managed skill -->';
 const SOURCE_SKILL = fileURLToPath(new URL('../skills/agy-bar/SKILL.md', import.meta.url));
 const SOURCE_STATS_SKILL = fileURLToPath(new URL('../skills/stats/SKILL.md', import.meta.url));
+const SOURCE_SWAP_SKILL = fileURLToPath(new URL('../skills/swap/SKILL.md', import.meta.url));
 
 export function targetSkillPath(home = homedir()) {
   return join(home, '.gemini', 'skills', 'agy-bar', 'SKILL.md');
@@ -13,6 +14,10 @@ export function targetSkillPath(home = homedir()) {
 
 export function targetStatsSkillPath(home = homedir()) {
   return join(home, '.gemini', 'skills', 'stats', 'SKILL.md');
+}
+
+export function targetSwapSkillPath(home = homedir()) {
+  return join(home, '.gemini', 'skills', 'swap', 'SKILL.md');
 }
 
 export function checkSkillConflict(home = homedir()) {
@@ -66,6 +71,37 @@ export function uninstallStatsSkill({ home = homedir() } = {}) {
   return { removed: true, path: dest };
 }
 
+export function installSwapSkill({ home = homedir(), sourcePath = SOURCE_SWAP_SKILL } = {}) {
+  if (!existsSync(sourcePath)) {
+    return { path: null, installed: false, warning: null };
+  }
+  const dest = targetSwapSkillPath(home);
+  if (existsSync(dest)) {
+    const existing = readFileSync(dest, 'utf8');
+    if (!existing.includes(SKILL_MARKER)) {
+      return {
+        path: null,
+        installed: false,
+        warning: `Skipped installing /swap skill at ${dest} because an unrelated swap skill already exists there ("/agy-bar swap" and "!swap" still work).`,
+      };
+    }
+  }
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, readFileSync(sourcePath, 'utf8'), 'utf8');
+  return { path: dest, installed: true, warning: null };
+}
+
+export function uninstallSwapSkill({ home = homedir() } = {}) {
+  const dest = targetSwapSkillPath(home);
+  if (!existsSync(dest)) return { removed: false, reason: 'not-found' };
+  const content = readFileSync(dest, 'utf8');
+  if (!content.includes(SKILL_MARKER)) {
+    return { removed: false, reason: 'unmanaged' };
+  }
+  rmSync(dirname(dest), { recursive: true, force: true });
+  return { removed: true, path: dest };
+}
+
 export function uninstallSkill({ home = homedir() } = {}) {
   const dest = targetSkillPath(home);
   let removedMain = false;
@@ -80,13 +116,16 @@ export function uninstallSkill({ home = homedir() } = {}) {
     }
   }
   const statsRes = uninstallStatsSkill({ home });
-  if (!removedMain && !statsRes.removed) {
-    return { removed: false, reason, statsRemoved: false };
+  const swapRes = uninstallSwapSkill({ home });
+  if (!removedMain && !statsRes.removed && !swapRes.removed) {
+    return { removed: false, reason, statsRemoved: false, swapRemoved: false };
   }
   return {
     removed: true,
     path: removedMain ? dest : null,
     statsRemoved: Boolean(statsRes.removed),
     statsPath: statsRes.removed ? statsRes.path : null,
+    swapRemoved: Boolean(swapRes.removed),
+    swapPath: swapRes.removed ? swapRes.path : null,
   };
 }
