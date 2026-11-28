@@ -209,7 +209,7 @@ test('imports exported flat JSON file and handles go-keyring-base64 encoded toke
     assert.equal(parsed.hasRefreshToken, true);
     assert.equal(parsed.raw, wrapped);
 
-    assert.equal(deriveAliasFromAccount('xy060734@gmail.com'), 'xy060734');
+    assert.equal(deriveAliasFromAccount('sample01@gmail.com'), 'sample01');
     assert.equal(extractCockpitQuotaBuckets(null), null);
     assert.throws(() => decodeCockpitAccountJson('{"algorithm":"AES-256-GCM","nonce":"a","ciphertext":"b"}', null));
   } finally {
