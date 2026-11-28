@@ -369,3 +369,51 @@ export function syncSharedQuota(
 
   return anyAdopted ? mergedQuota : rawQuota;
 }
+
+export function replaceAccountQuotaSnapshot(
+  accountKey,
+  rawQuota,
+  { baseDir = configDir(homedir()), now = Date.now() } = {},
+) {
+  const key = typeof accountKey === 'string' && accountKey.trim() ? accountKey.trim() : 'default';
+  if (!rawQuota || typeof rawQuota !== 'object') return null;
+
+  const nextBuckets = {};
+  for (const [id, rawBucket] of Object.entries(rawQuota)) {
+    if (!rawBucket || typeof rawBucket !== 'object' || rawBucket.disabled === true) continue;
+    const norm = normalizeQuotaBucket(rawBucket, now);
+    if (norm) nextBuckets[id] = norm;
+  }
+  if (Object.keys(nextBuckets).length === 0) return null;
+
+  const existingRaw = readRawQuotaCache(quotaCachePath(baseDir));
+  const existingAccounts = readAllAccountQuotas({ baseDir, now });
+  const accounts = {};
+  for (const [k, entry] of Object.entries(existingAccounts)) {
+    accounts[k] = {
+      updatedAt: entry.updatedAt,
+      buckets: entry.buckets,
+    };
+  }
+  accounts[key] = {
+    updatedAt: now,
+    buckets: nextBuckets,
+  };
+
+  const topKey =
+    typeof existingRaw?.accountKey === 'string' && existingRaw.accountKey.trim()
+      ? existingRaw.accountKey.trim()
+      : key;
+  const topBuckets = topKey === key ? nextBuckets : accounts[topKey]?.buckets || existingRaw?.buckets || nextBuckets;
+  const topUpdatedAt = topKey === key ? now : accounts[topKey]?.updatedAt || existingRaw?.updatedAt || now;
+
+  const payload = {
+    version: 2,
+    accountKey: topKey,
+    updatedAt: topUpdatedAt,
+    buckets: topBuckets,
+    accounts,
+  };
+  writeFileAtomic(quotaCachePath(baseDir), JSON.stringify(payload) + '\n');
+  return nextBuckets;
+}

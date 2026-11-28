@@ -21,7 +21,8 @@ agy-bar <command>   # installed at ~/.local/bin/agy-bar (or: node ~/.gemini/conf
 | Launch `agy` via local proxy (no TUN) | Plain `agy [args...]` (via shell hook) or `agy-bar run [agy args...]` |
 | Auto-detect / set / check no-TUN proxy | `agy-bar proxy auto` / `agy-bar proxy set http://127.0.0.1:7897` / `agy-bar proxy status` |
 | Manage shell hook / toggle / exports | `agy-bar proxy hook\|unhook` / `agy-bar proxy on\|off` / `agy-bar proxy env` |
-| Save / add / list multi-account logins | `agy-bar account save [alias]` / `agy-bar account add [alias]` / `agy-bar account ls [--json]` |
+| Save / add / list multi-account logins | `agy-bar account save [alias]` / `agy-bar account add [alias]` / `agy-bar account ls [--refresh] [--json]` |
+| Actively refresh live quotas (all or 1) | `agy-bar account refresh [aliases...] [--proxy <url>] [--no-proxy]` (manual opt-in, no background polling) |
 | Import from Cockpit Tools or JSON file | `agy-bar account import [path] [--dry-run] [--include-disabled]` |
 | Switch accounts (browser-free) | `agy-bar switch <alias\|next> [--family auto\|gemini\|claude]` (user TTY only: omit alias for picker, or add `--handoff`) |
 | Workspace context handoff | `agy-bar handoff --print` (or user TTY: `agy-bar handoff` to launch fresh `agy -i`) |

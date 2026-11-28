@@ -213,7 +213,8 @@ agy-bar proxy set 127.0.0.1:7897
 agy-bar account save work       # 收录当前已登录的 agy 账号至系统钥匙串（无头环境自动降级 0600 文件）
 agy-bar account add alt1        # 保存当前号 → 调官方 `agy` 完成一次 OAuth 登录并自动收录新号
 agy-bar account import          # 一键导入 Cockpit Tools（~/.cockpit_tools）现有账号或导出的 JSON 文件
-agy-bar account ls [--json]     # 查看全部账号的权重、Gemini / Claude 5h/7d 额度条、READY/LOW/LIMITED 与解锁倒计时
+agy-bar account ls [--refresh] [--json]  # 查看全部账号的权重、Gemini / Claude 5h/7d 额度条、READY/LOW/LIMITED 与解锁倒计时
+agy-bar account refresh [别名...]        # 手动一键走本地代理拉取全部/指定账号的最新实时 5h/7d 额度与订阅等级（零后台轮询）
 agy-bar account weight main 100 alt1 80 free 0  # 设置账号调用优先级权重（数值越大越优先；0 = 仅手动切换，不参与自动切号）
 agy-bar switch [alias|next]     # 免浏览器秒切账号（无参数弹出方向键选择器；`next` 自动挑选最充裕账号）
 agy-bar switch next --family claude --handoff  # 自动切至最充裕的 Claude 账号并携深度上下文（任务工件 + git + 对话进展）启动新 `agy -i`
@@ -321,7 +322,7 @@ eval "$(agy-bar uninstall --remove-skill --purge --print-cleanup)"
 ## 本地开发
 
 ```sh
-npm test            # 运行内置单元测试（103 项，macOS / Linux / Windows × Node 20/22/24 三端 CI）
+npm test            # 运行内置单元测试（104 项，macOS / Linux / Windows × Node 20/22/24 三端 CI）
 npm run preview     # 终端实时预览
 npm run preview:svg # 重新生成 assets/ 下全部 5 张展示 SVG
 npm run stats       # 查看本机统计

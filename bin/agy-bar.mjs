@@ -13,6 +13,7 @@ import {
   sanitizeAccountForJson,
 } from '../src/account-quota.mjs';
 import { IMPORT_SOURCES, importExternalAccounts } from '../src/account-import.mjs';
+import { refreshAccountQuotas } from '../src/account-refresh.mjs';
 import {
   exportEncryptedBackup,
   importEncryptedBackup,
@@ -147,8 +148,9 @@ export const HELP_TEXT = [
   '    env [--sh|--fish|--pwsh] Print shell export commands (e.g. eval "$(agy-bar proxy env)")',
   '    clear                 Reset proxy settings back to default auto-detect mode',
   '',
-  '  account [subcommand]    Browser-free multi-account vault & passive CLI quota dashboard (alias: accounts)',
-  '    ls | status [--json]  List saved accounts, 5h/7d quotas, READY/LOW/LIMITED & reset timers (default)',
+  '  account [subcommand]    Browser-free multi-account vault & CLI quota dashboard (alias: accounts)',
+  '    ls | status [--refresh] [--json] List saved accounts, weights, 5h/7d quotas & READY/LIMITED timers (default)',
+  '    refresh [aliases...]  Actively fetch latest live 5h/7d quotas & tiers via proxy (manual opt-in, no background polling)',
   '    save [alias]          Snapshot current logged-in agy account into vault (macOS/Linux/Windows)',
   '    add [alias]           Preserve current account, launch official agy for one-time OAuth, and capture it',
   '    import [path]         Import accounts from Cockpit Tools (~/.cockpit_tools) or an exported JSON file',
@@ -257,6 +259,8 @@ function parseFlags(args) {
     else if (arg === '--print') flags.print = true;
     else if (arg === '--dry-run') flags.dryRun = true;
     else if (arg === '--include-disabled') flags.includeDisabled = true;
+    else if (arg === '--refresh') flags.refresh = true;
+    else if (arg === '--no-proxy') flags.noProxy = true;
     else if (arg === '--sh') flags.shell = 'sh';
     else if (arg === '--fish') flags.shell = 'fish';
     else if (arg === '--pwsh') flags.shell = 'pwsh';
@@ -279,6 +283,7 @@ function parseFlags(args) {
         '--passphrase',
         '--from',
         '--weight',
+        '--proxy',
       ].includes(arg)
     ) {
       const value = args[++i];
@@ -1396,7 +1401,8 @@ async function handleAccountCommand(args) {
       [
         'Usage: agy-bar account <subcommand> [options]',
         '',
-        '  ls | status [--json] [--plain]                  List saved accounts, 5h/7d quotas & READY/LIMITED timers',
+        '  ls | status [--refresh] [--json] [--plain]      List saved accounts, weights, 5h/7d quotas & READY/LIMITED timers',
+        '  refresh [aliases...] [--proxy <url>] [--no-proxy] [--json] Actively fetch latest live quotas & tiers',
         `  save [alias] [--weight <0-100>] [--force] [--storage ${VAULT_STORAGE_MODES.join('|')}]  Save current logged-in agy session`,
         `  add [alias] [--weight <0-100>] [--force] [--storage ${VAULT_STORAGE_MODES.join('|')}]   Save current, run one-time OAuth, capture new slot`,
         `  import [path] [--from ${IMPORT_SOURCES.join('|')}] [--dry-run] [--include-disabled] [--force]  Import from Cockpit Tools or JSON`,
@@ -1412,8 +1418,22 @@ async function handleAccountCommand(args) {
     return;
   }
 
-  if (sub === 'ls' || sub === 'list' || sub === 'status') {
-    const { flags } = parseFlags(rest);
+  if (sub === 'ls' || sub === 'list' || sub === 'status' || sub === 'refresh') {
+    const { flags, positional } = parseFlags(rest);
+    const shouldRefresh = sub === 'refresh' || Boolean(flags.refresh);
+    const cfg = loadConfig();
+    let refreshSummary = null;
+
+    if (shouldRefresh) {
+      const proxyOverride = flags.proxy ? validateProxyUrl(flags.proxy).url : undefined;
+      refreshSummary = await refreshAccountQuotas({
+        targets: sub === 'refresh' ? positional : [],
+        proxyConfig: cfg.proxy,
+        proxyUrl: flags.noProxy ? null : proxyOverride,
+        noProxy: Boolean(flags.noProxy),
+      });
+    }
+
     const rows = listAccountsWithQuota();
     if (flags.json) {
       console.log(
@@ -1421,6 +1441,16 @@ async function handleAccountCommand(args) {
           {
             count: rows.length,
             activeAlias: rows.find((r) => r.isActive)?.alias || null,
+            ...(refreshSummary
+              ? {
+                  refresh: {
+                    refreshedCount: refreshSummary.refreshed.length,
+                    failedCount: refreshSummary.failed.length,
+                    proxyUsed: refreshSummary.proxyUsed,
+                    failed: refreshSummary.failed,
+                  },
+                }
+              : {}),
             accounts: rows.map(sanitizeAccountForJson),
           },
           null,
@@ -1429,7 +1459,18 @@ async function handleAccountCommand(args) {
       );
       return;
     }
-    const cfg = loadConfig();
+
+    if (refreshSummary) {
+      const viaNote = refreshSummary.proxyUsed ? ' via local proxy' : '';
+      console.log(
+        `Refreshed ${refreshSummary.refreshed.length} account(s)${viaNote}${refreshSummary.failed.length ? ` (${refreshSummary.failed.length} failed)` : ''}.`,
+      );
+      for (const fail of refreshSummary.failed) {
+        console.log(`  ✗ ${fail.alias}${fail.maskedEmail ? ` (${fail.maskedEmail})` : ''}: ${fail.error}`);
+      }
+      console.log('');
+    }
+
     const color = !flags.plain && !('NO_COLOR' in process.env) && cfg.theme !== 'mono';
     console.log(formatAccountTable(rows, { color, theme: cfg.theme }));
     return;

@@ -2,6 +2,13 @@
 
 All notable changes to **agy-bar** are documented here.
 
+## [1.3.0] - 2026-11-28
+
+### Added
+- **On-Demand Live Account Quota Refresh (`src/account-refresh.mjs`, `src/quota-sync.mjs`, `src/account-store.mjs`, `bin/agy-bar.mjs`)**:
+  - Added explicit, manual-only `agy-bar account refresh [aliases...]` and `agy-bar account ls --refresh` commands (zero background polling; passive cache remains the default unless invoked).
+  - Automatically tunnels through the user's configured no-TUN local proxy (`HTTP CONNECT`, zero third-party dependencies), refreshes expired OAuth `access_token`s via official `oauth2.googleapis.com/token` (writing refreshed tokens back to the local Vault), caches `loadCodeAssist` project/tier metadata for 24h, queries live `retrieveUserQuotaSummary` (with `fetchAvailableModels` Gemini fallback), isolates per-account errors, and updates `quota-cache.json` authoritatively via `replaceAccountQuotaSnapshot`.
+
 ## [1.2.0] - 2026-11-27
 
 ### Added

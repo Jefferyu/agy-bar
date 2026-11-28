@@ -421,14 +421,18 @@ function renderMiniGauge(pct, palette, color, width = 5) {
 
 function renderFamilyCell(fam, palette, color) {
   if (fam.status === 'UNKNOWN') return dim('--', color);
-  const bar = renderMiniGauge(fam.fiveHourPct, palette, color);
-  const p5 = fam.fiveHourPct !== null ? `${String(fam.fiveHourPct).padStart(3)}%` : ' --';
-  const pw = fam.weeklyPct !== null ? ` 7d:${fam.weeklyPct}%` : '';
   const suffix = fam.status === 'LIMITED' && fam.nextResetLabel
     ? fg(` ↻${fam.nextResetLabel}`, palette.warn, color)
     : fam.resetDue
       ? fg(' ↻ready', palette.good, color)
       : '';
+  if (fam.fiveHourPct === null && fam.weeklyPct !== null) {
+    const bar = renderMiniGauge(fam.weeklyPct, palette, color);
+    return `${bar} ${dim('7d:', color)}${String(fam.weeklyPct).padStart(3)}%${suffix}`;
+  }
+  const bar = renderMiniGauge(fam.fiveHourPct, palette, color);
+  const p5 = fam.fiveHourPct !== null ? `${String(fam.fiveHourPct).padStart(3)}%` : ' --';
+  const pw = fam.weeklyPct !== null ? ` 7d:${fam.weeklyPct}%` : '';
   return `${bar} ${p5}${dim(pw, color)}${suffix}`;
 }
 
@@ -451,7 +455,7 @@ export function formatAccountTable(rows, { color = true, theme = 'auto', now = D
   }
 
   const lines = [
-    bold('agy-bar accounts', useColor) + dim(`  (${rows.length} saved · passive quota cache, zero private API)`, useColor),
+    bold('agy-bar accounts', useColor) + dim(`  (${rows.length} saved · refresh live: agy-bar account refresh)`, useColor),
     '',
     `  ${padDisplayEnd('Account', 16)} ${padDisplayEnd('Wt', 5)} ${padDisplayEnd('Status', 8)} ${padDisplayEnd('Gemini (5h / 7d)', 24)} ${padDisplayEnd('Claude (5h / 7d)', 24)} ${padDisplayEnd('Store', 9)} Last Used`,
     dim(`  ${'─'.repeat(100)}`, useColor),

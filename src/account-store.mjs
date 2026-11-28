@@ -948,6 +948,79 @@ export function setAccountWeight(target, weight, { baseDir = configDir(homedir()
   );
 }
 
+export function readAccountSecretById(slotId, { baseDir = configDir(homedir()), keyring = createKeyringBackend() } = {}) {
+  const index = readAccountIndex({ baseDir });
+  const slot = index.accounts.find((a) => a.id === slotId);
+  if (!slot) return null;
+  return readVaultSecret(slot, { baseDir, keyring });
+}
+
+export function updateAccountRefreshMetadata(
+  slotId,
+  {
+    rawSecret = null,
+    tier = undefined,
+    cloudProjectCache = undefined,
+    baseDir = configDir(homedir()),
+    home = homedir(),
+    keyring = createKeyringBackend(),
+    now = Date.now(),
+  } = {},
+) {
+  return withAccountLock(
+    () => {
+      const index = readAccountIndex({ baseDir });
+      const idx = index.accounts.findIndex((a) => a.id === slotId);
+      if (idx < 0) return null;
+      const slot = index.accounts[idx];
+      const nextSlot = { ...slot };
+
+      if (typeof rawSecret === 'string' && rawSecret.trim()) {
+        const info = parseAgyTokenPayload(rawSecret);
+        const preferredStorage = slot.storageBackend === 'file' ? 'file' : 'auto';
+        const actualStorage = writeVaultSecret(slot.id, info.raw, {
+          storage: preferredStorage,
+          baseDir,
+          keyring,
+        });
+        nextSlot.storageBackend = actualStorage;
+        nextSlot.accessTokenHash = info.accessTokenHash || slot.accessTokenHash;
+        nextSlot.refreshTokenHash = info.refreshTokenHash || slot.refreshTokenHash;
+        nextSlot.expiry = info.expiry || slot.expiry;
+        nextSlot.maskedEmail = info.maskedEmail || slot.maskedEmail;
+        nextSlot.emailHash = info.emailHash || slot.emailHash;
+        nextSlot.subHash = info.subHash || slot.subHash;
+        nextSlot.quotaKey = info.emailHash || slot.emailHash || slot.quotaKey;
+        nextSlot.lastRefreshedAt = now;
+
+        // If this is the currently active account, mirror the freshly minted token to active store too.
+        const state = readActiveAccountState({ baseDir });
+        if (state?.activeAccountId === slot.id) {
+          try {
+            writeActiveAgyCredential(info.raw, { home, keyring });
+          } catch {
+            // Non-fatal: vault copy is already safely persisted.
+          }
+        }
+      }
+
+      if (tier !== undefined && tier !== null) {
+        nextSlot.tier = tier;
+      }
+      if (cloudProjectCache === null) {
+        delete nextSlot.cloudProjectCache;
+      } else if (cloudProjectCache && typeof cloudProjectCache === 'object') {
+        nextSlot.cloudProjectCache = cloudProjectCache;
+      }
+
+      index.accounts[idx] = nextSlot;
+      writeAccountIndex(index, { baseDir });
+      return nextSlot;
+    },
+    { baseDir },
+  );
+}
+
 export function renameAccount(oldTarget, newAlias, { baseDir = configDir(homedir()), now = Date.now() } = {}) {
   const validNew = validateAlias(newAlias);
   return withAccountLock(
