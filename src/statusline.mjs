@@ -12,9 +12,9 @@ import { maybeTriggerBackgroundPricingSync } from './pricing-sync.mjs';
 import { extractAccountKey, syncSharedQuota } from './quota-sync.mjs';
 import { renderFallback, renderStatusline } from './render.mjs';
 import { readConversationSummaryTitle, readLatestStepTiming } from './step-timing.mjs';
-import { syncTabTitle } from './tab-title.mjs';
+import { buildTabTitle, syncTabTitle } from './tab-title.mjs';
 import { deriveSessionId, maybeCaptureRedactedPayload, peekSessionState, recordTelemetry, resolveSessionTitles } from './telemetry.mjs';
-import { isNativeTitleActive } from './title.mjs';
+import { isNativeTitleActive, readNativeTitleMarker, shouldForceStatuslineTabSync, touchNativeTitleMarker } from './title.mjs';
 
 const GIT_DIRTY_CACHE_MS = 3000;
 
@@ -105,34 +105,6 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
     const { conversationTitle, customTitle } = resolveSessionTitles(effectivePayload, prevSession, {
       dbTitle: summaryTitle?.title ?? null,
     });
-    const payloadForTitle =
-      conversationTitle && !hasPayloadTitle
-        ? { ...effectivePayload, conversation_title: conversationTitle }
-        : effectivePayload;
-
-    // Sync terminal tab title synchronously before async DB scans when AGY's native
-    // `settings.json.title` hook is not already driving this session's title, OR as a
-    // one-shot push the moment a brand-new conversation's initial summary title lands.
-    let tabSync = null;
-    const sessionIdForTitle = deriveSessionId(effectivePayload);
-    const nativeActive = !plain && config.tabTitle ? isNativeTitleActive(sessionIdForTitle, { now, hostPid: process.ppid }) : false;
-    if (!plain && config.tabTitle) {
-      const newlyDiscoveredDbTitle = Boolean(!hasPayloadTitle && !prevSession?.conversationTitle && conversationTitle && !customTitle);
-      if (!nativeActive || newlyDiscoveredDbTitle) {
-        tabSync = syncTabTitle(payloadForTitle, {
-          config,
-          git,
-          customTitle,
-          prevTabTitle: prevSession?.lastTabTitle || null,
-          prevTabHostPid: prevSession?.lastTabHostPid ?? null,
-          prevTabTty: prevSession?.lastTabTty || null,
-          hostPidHint: process.ppid,
-          force: nativeActive && newlyDiscoveredDbTitle,
-          resolveOpts: { env },
-        });
-      }
-    }
-
     const stepTiming = config.dbTiming
       ? await readLatestStepTiming(effectivePayload, {
           prevDbStamp: prevSession?.dbStamp ?? null,
@@ -141,7 +113,6 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
       : null;
 
     // During ask_question prompts, AGY keeps agent_state="working" while steps.status=9 in local DB.
-    // Promote waiting_for_input on the live payload and push a one-shot tab update on transitions.
     const dbWaitingNow = Boolean(stepTiming?.waitingForInput);
     const dbWaitingPrev = Boolean(prevSession?.dbWaitingForInput);
     const livePayload =
@@ -149,22 +120,49 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
         ? { ...effectivePayload, waiting_for_input: true }
         : effectivePayload;
 
-    if (!plain && config.tabTitle && dbWaitingNow !== dbWaitingPrev) {
+    const activity = classifyAgentActivity(livePayload);
+
+    // Keep terminal tab title locked in real time with live agent state:
+    // even when AGY's native `settings.json.title` hook is active, AGY can lag or skip
+    // invoking `title` on fast idle <-> working / tool / waiting transitions. Push a
+    // fast cached-TTY OSC update whenever live state or title drifts from the last emitted title.
+    let tabSync = null;
+    const sessionIdForTitle = deriveSessionId(effectivePayload);
+    if (!plain && config.tabTitle) {
       const liveTitlePayload =
         conversationTitle && !hasPayloadTitle
           ? { ...livePayload, conversation_title: conversationTitle }
           : livePayload;
-      tabSync = syncTabTitle(liveTitlePayload, {
-        config,
-        git,
-        customTitle,
-        prevTabTitle: tabSync?.title || prevSession?.lastTabTitle || null,
-        prevTabHostPid: tabSync?.hostPid ?? prevSession?.lastTabHostPid ?? null,
-        prevTabTty: (tabSync?.tty && tabSync.tty !== 'custom' ? tabSync.tty : null) || prevSession?.lastTabTty || null,
-        hostPidHint: process.ppid,
-        force: nativeActive,
-        resolveOpts: { env },
-      });
+      const nativeMarker = readNativeTitleMarker(sessionIdForTitle);
+      const nativeActive = isNativeTitleActive(sessionIdForTitle, { now, hostPid: process.ppid, marker: nativeMarker });
+      const newlyDiscoveredDbTitle = Boolean(!hasPayloadTitle && !prevSession?.conversationTitle && conversationTitle && !customTitle);
+      const desiredTitle = buildTabTitle(liveTitlePayload, { config, git, customTitle });
+      if (
+        shouldForceStatuslineTabSync({
+          nativeActive,
+          nativeMarker,
+          prevSession,
+          nextActivity: activity,
+          desiredTitle,
+          newlyDiscoveredDbTitle,
+          dbWaitingChanged: dbWaitingNow !== dbWaitingPrev,
+        })
+      ) {
+        tabSync = syncTabTitle(liveTitlePayload, {
+          config,
+          git,
+          customTitle,
+          prevTabTitle: prevSession?.lastTabTitle || null,
+          prevTabHostPid: prevSession?.lastTabHostPid ?? null,
+          prevTabTty: prevSession?.lastTabTty || null,
+          hostPidHint: process.ppid,
+          force: nativeActive,
+          resolveOpts: { env },
+        });
+        if (nativeActive && tabSync?.written && tabSync.title) {
+          touchNativeTitleMarker(sessionIdForTitle, { now, hostPid: process.ppid, title: tabSync.title });
+        }
+      }
     }
 
     const telemetry = recordTelemetry(livePayload, {
@@ -178,8 +176,6 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
       cacheTtlSec: config.cacheTtlSec,
       enableLedger: config.ledger,
     });
-
-    const activity = classifyAgentActivity(livePayload);
     let usageSummary = null;
     if (
       config.show.todayTokens ||

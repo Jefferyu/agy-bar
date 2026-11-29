@@ -348,7 +348,7 @@ eval "$(agy-bar uninstall --remove-skill --purge --print-cleanup)"
 ## Development
 
 ```sh
-npm test            # Cross-platform Node.js built-in test suite (117 tests, 9-job CI matrix)
+npm test            # Cross-platform Node.js built-in test suite (118 tests, 9-job CI matrix)
 npm run preview     # Render live terminal preview
 npm run preview:svg # Regenerate all 5 showcase SVGs in assets/
 npm run stats       # Show local usage stats

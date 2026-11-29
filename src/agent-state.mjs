@@ -1,4 +1,6 @@
-const MAIN_BUSY_STATES = Object.freeze(new Set(['working', 'tool_use', 'thinking']));
+export const MAIN_BUSY_STATES = Object.freeze(
+  new Set(['working', 'tool_use', 'thinking', 'running', 'executing', 'streaming', 'busy', 'tool_execution', 'planning']),
+);
 const STARTUP_STATES = Object.freeze(new Set(['authenticating', 'initializing']));
 const RUNNING_SUBAGENT_STATUSES = Object.freeze(new Set(['running', 'working', 'active', 'in_progress']));
 

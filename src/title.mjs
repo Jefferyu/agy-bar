@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync } from
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAIN_BUSY_STATES } from './agent-state.mjs';
 import { sanitizeText } from './ansi.mjs';
 import { configDir, loadConfig } from './config.mjs';
 import { readGitInfo } from './git.mjs';
@@ -21,11 +22,17 @@ export function readNativeTitleMarker(sessionId, baseDir = configDir(homedir()))
   const markerPath = nativeTitleMarkerPath(sessionId, baseDir);
   if (!existsSync(markerPath)) return null;
   try {
-    const [rawTs, rawPid] = readFileSync(markerPath, 'utf8').trim().split(':');
-    const ts = Number(rawTs);
-    const pid = Number(rawPid);
+    const raw = readFileSync(markerPath, 'utf8').trim();
+    const firstColon = raw.indexOf(':');
+    if (firstColon < 0) return null;
+    const ts = Number(raw.slice(0, firstColon));
     if (!Number.isFinite(ts) || ts <= 0) return null;
-    return { ts, pid: Number.isFinite(pid) && pid > 1 ? pid : null };
+    const rest = raw.slice(firstColon + 1);
+    const secondColon = rest.indexOf(':');
+    const rawPid = secondColon >= 0 ? rest.slice(0, secondColon) : rest;
+    const pid = Number(rawPid);
+    const title = secondColon >= 0 ? rest.slice(secondColon + 1).trim() || null : null;
+    return { ts, pid: Number.isFinite(pid) && pid > 1 ? pid : null, title };
   } catch {
     return null;
   }
@@ -33,17 +40,21 @@ export function readNativeTitleMarker(sessionId, baseDir = configDir(homedir()))
 
 export function touchNativeTitleMarker(
   sessionId,
-  { now = Date.now(), hostPid = process.ppid, baseDir = configDir(homedir()) } = {},
+  { now = Date.now(), hostPid = process.ppid, baseDir = configDir(homedir()), title = null } = {},
 ) {
   if (!sessionId) return false;
   const markerPath = nativeTitleMarkerPath(sessionId, baseDir);
+  const cleanTitle = title ? sanitizeText(title).replace(/[\r\n\t]+/g, ' ').trim() : null;
   try {
     const prev = readNativeTitleMarker(sessionId, baseDir);
-    if (prev && now - prev.ts < NATIVE_TITLE_TOUCH_INTERVAL_MS && prev.pid === hostPid) {
+    const nextTitle = cleanTitle ?? prev?.title ?? null;
+    if (prev && now - prev.ts < NATIVE_TITLE_TOUCH_INTERVAL_MS && prev.pid === hostPid && prev.title === nextTitle) {
       return true;
     }
     mkdirSync(dirname(markerPath), { recursive: true });
-    writeFileSync(markerPath, `${now}:${Number.isFinite(hostPid) ? hostPid : 0}\n`, 'utf8');
+    const pidVal = Number.isFinite(hostPid) ? hostPid : 0;
+    const line = nextTitle ? `${now}:${pidVal}:${nextTitle}\n` : `${now}:${pidVal}\n`;
+    writeFileSync(markerPath, line, 'utf8');
     return true;
   } catch {
     return false;
@@ -52,14 +63,43 @@ export function touchNativeTitleMarker(
 
 export function isNativeTitleActive(
   sessionId,
-  { now = Date.now(), hostPid = process.ppid, baseDir = configDir(homedir()) } = {},
+  { now = Date.now(), hostPid = process.ppid, baseDir = configDir(homedir()), marker = undefined } = {},
 ) {
-  const marker = readNativeTitleMarker(sessionId, baseDir);
-  if (!marker) return false;
-  const ageMs = now - marker.ts;
+  const m = marker !== undefined ? marker : readNativeTitleMarker(sessionId, baseDir);
+  if (!m) return false;
+  const ageMs = now - m.ts;
   if (ageMs < 0 || ageMs < NATIVE_TITLE_FRESH_MS) return true;
-  if (ageMs < 24 * 60 * 60 * 1000 && marker.pid !== null && typeof hostPid === 'number' && marker.pid === hostPid) {
+  if (ageMs < 24 * 60 * 60 * 1000 && m.pid !== null && typeof hostPid === 'number' && m.pid === hostPid) {
     return true;
+  }
+  return false;
+}
+
+/**
+ * Decide whether statusline.mjs should push an immediate OSC tab title update.
+ * Even when AGY's native `settings.json.title` hook is active, AGY may lag or skip
+ * invoking `title` on fast idle <-> working / tool / waiting state transitions.
+ * Pushing a single cached-TTY OSC update on transitions or title drift keeps tabs instant
+ * while remaining a zero-write no-op once the emitted title matches live state.
+ */
+export function shouldForceStatuslineTabSync({
+  nativeActive = false,
+  nativeMarker = null,
+  prevSession = null,
+  nextActivity = null,
+  desiredTitle = null,
+  newlyDiscoveredDbTitle = false,
+  dbWaitingChanged = false,
+} = {}) {
+  if (!nativeActive) return true;
+  if (newlyDiscoveredDbTitle || dbWaitingChanged) return true;
+  if (prevSession && nextActivity) {
+    if (prevSession.activityKind && prevSession.activityKind !== nextActivity.kind) return true;
+    if ((prevSession.runningSubagents || 0) !== (nextActivity.runningSubagents || 0)) return true;
+  }
+  if (desiredTitle) {
+    if (nativeMarker?.title && nativeMarker.title !== desiredTitle) return true;
+    if (!nativeMarker?.title && prevSession?.lastTabTitle && prevSession.lastTabTitle !== desiredTitle) return true;
   }
   return false;
 }
@@ -112,7 +152,7 @@ export function renderNativeTitle(
   }
 
   const rawState = String(p?.agent_state || '').trim().toLowerCase();
-  const isBusyState = rawState === 'working' || rawState === 'tool_use' || rawState === 'thinking';
+  const isBusyState = MAIN_BUSY_STATES.has(rawState);
   const waitingForInput =
     p?.waiting_for_input === true ||
     (isBusyState &&
@@ -128,11 +168,12 @@ export function renderNativeTitle(
   if (waitingForInput && effectivePayload.waiting_for_input !== true) {
     effectivePayload = { ...effectivePayload, waiting_for_input: true };
   }
-  const title = buildTabTitle(effectivePayload, { config, git, customTitle });
+  const rawTitle = buildTabTitle(effectivePayload, { config, git, customTitle });
+  const title = rawTitle ? sanitizeText(rawTitle).replace(/[\r\n\t]+/g, ' ') : '';
   if (touchMarker) {
-    touchNativeTitleMarker(sessionId, { now, hostPid, baseDir });
+    touchNativeTitleMarker(sessionId, { now, hostPid, baseDir, title });
   }
-  return title ? sanitizeText(title).replace(/[\r\n\t]+/g, ' ') : '';
+  return title;
 }
 
 export async function runTitleCommand({

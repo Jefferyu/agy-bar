@@ -108,7 +108,7 @@ import {
   updateSessionTabTitle,
 } from '../src/telemetry.mjs';
 import { THEME_NAMES } from '../src/themes.mjs';
-import { isNativeTitleActive } from '../src/title.mjs';
+import { isNativeTitleActive, readNativeTitleMarker, touchNativeTitleMarker } from '../src/title.mjs';
 import { installStatsSkill, installSwapSkill, targetStatsSkillPath, targetSwapSkillPath } from '../src/skill.mjs';
 import {
   agyHooksPath,
@@ -688,6 +688,13 @@ export async function main(argv = process.argv.slice(2)) {
     const writeRes = renderedTitle && cfg.tabTitle ? writeOscTitle(renderedTitle) : { written: false, tty: null };
     if (writeRes.written) {
       updateSessionTabTitle(updated.sessionId, renderedTitle, { hostPid: writeRes.hostPid, tty: writeRes.tty });
+      const existingMarker = readNativeTitleMarker(updated.sessionId);
+      if (existingMarker) {
+        touchNativeTitleMarker(updated.sessionId, {
+          hostPid: writeRes.hostPid ?? existingMarker.pid ?? hostPid,
+          title: renderedTitle,
+        });
+      }
     }
     console.log(
       flags.clear

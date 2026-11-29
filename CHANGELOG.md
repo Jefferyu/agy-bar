@@ -2,6 +2,14 @@
 
 All notable changes to **agy-bar** are documented here.
 
+## [1.5.2] - 2026-11-29
+
+### Fixed
+- **Instant Tab Title State Sync (`src/statusline.mjs`, `src/title.mjs`, `src/agent-state.mjs`, `bin/agy-bar.mjs`)**:
+  - Fixed terminal tab titles staying stuck on `✓` (idle) while `agy` was actively running commands (`●`) when AGY's native `settings.json.title` hook lagged or skipped fast `idle ↔ working` state transitions.
+  - Native `.title` markers now record the last emitted title (`ts:pid:title`) and update immediately whenever the title changes; `statusline.mjs` compares live `activityKind`, `runningSubagents`, and desired title against the last emitted title and pushes a zero-subprocess cached-TTY OSC update whenever state or title drifts (remaining a zero-write no-op once synced).
+  - Hardened `MAIN_BUSY_STATES` with extended busy states (`running`, `executing`, `streaming`, `busy`, `tool_execution`, `planning`) and synced `.title` markers when manually setting titles via `agy-bar title`.
+
 ## [1.5.1] - 2026-11-28
 
 ### Added & Improved

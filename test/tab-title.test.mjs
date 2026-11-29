@@ -12,7 +12,7 @@ import {
   syncTabTitle,
 } from '../src/tab-title.mjs';
 import { recordTelemetry, setSessionCustomTitle } from '../src/telemetry.mjs';
-import { isNativeTitleActive, renderNativeTitle, runTitleCommand } from '../src/title.mjs';
+import { isNativeTitleActive, readNativeTitleMarker, renderNativeTitle, runTitleCommand, shouldForceStatuslineTabSync, touchNativeTitleMarker } from '../src/title.mjs';
 
 test('compactTitleText strips URLs, slash commands, filler prefixes, and respects display width', () => {
   assert.equal(compactTitleText('请帮我优化 agy-bar 状态栏颜色'), '优化 agy-bar 状态栏颜色');
@@ -410,5 +410,77 @@ test('falls back to AGY conversation_summaries.db title on new conversations and
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('native title marker tracks emitted title and statusline forces fast OSC sync on state drift', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-bar-title-drift-'));
+  try {
+    const t0 = 1_795_947_790_000;
+    // Simulate AGY native title hook emitting idle title (including colon in title body).
+    touchNativeTitleMarker('conv-drift', { now: t0, hostPid: 74482, baseDir: dir, title: '✓ API: 性能与准确度审阅' });
+    const m1 = readNativeTitleMarker('conv-drift', dir);
+    assert.equal(m1.ts, t0);
+    assert.equal(m1.pid, 74482);
+    assert.equal(m1.title, '✓ API: 性能与准确度审阅');
+
+    // When live statusline matches emitted title & state -> no-op (zero flicker).
+    assert.equal(
+      shouldForceStatuslineTabSync({
+        nativeActive: true,
+        nativeMarker: m1,
+        prevSession: { activityKind: 'idle', runningSubagents: 0, lastTabTitle: '✓ API: 性能与准确度审阅' },
+        nextActivity: { kind: 'idle', runningSubagents: 0 },
+        desiredTitle: '✓ API: 性能与准确度审阅',
+      }),
+      false,
+    );
+
+    // When AGY starts running a command (idle -> working) while native title hook lags on ✓ -> MUST push OSC!
+    assert.equal(
+      shouldForceStatuslineTabSync({
+        nativeActive: true,
+        nativeMarker: m1,
+        prevSession: { activityKind: 'idle', runningSubagents: 0 },
+        nextActivity: { kind: 'working', runningSubagents: 0 },
+        desiredTitle: '● API: 性能与准确度审阅',
+      }),
+      true,
+    );
+
+    // Even if prevSession already switched to working on a previous tick, nativeMarker still on ✓ -> MUST push OSC!
+    assert.equal(
+      shouldForceStatuslineTabSync({
+        nativeActive: true,
+        nativeMarker: m1,
+        prevSession: { activityKind: 'working', runningSubagents: 0 },
+        nextActivity: { kind: 'working', runningSubagents: 0 },
+        desiredTitle: '● API: 性能与准确度审阅',
+      }),
+      true,
+    );
+
+    // Touching marker with new title updates immediately even within the 120s touch interval.
+    touchNativeTitleMarker('conv-drift', { now: t0 + 3000, hostPid: 74482, baseDir: dir, title: '● API: 性能与准确度审阅' });
+    const m2 = readNativeTitleMarker('conv-drift', dir);
+    assert.equal(m2.title, '● API: 性能与准确度审阅');
+
+    // Once marker agrees with live statusline -> no-op again!
+    assert.equal(
+      shouldForceStatuslineTabSync({
+        nativeActive: true,
+        nativeMarker: m2,
+        prevSession: { activityKind: 'working', runningSubagents: 0 },
+        nextActivity: { kind: 'working', runningSubagents: 0 },
+        desiredTitle: '● API: 性能与准确度审阅',
+      }),
+      false,
+    );
+
+    // Extended busy states (running/executing/streaming) map to ● working prefix.
+    assert.equal(buildTabTitle({ agent_state: 'running', conversation_title: '测试运行' }), '● 测试运行');
+    assert.equal(buildTabTitle({ agent_state: 'executing', conversation_title: '测试执行' }), '● 测试执行');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
