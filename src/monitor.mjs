@@ -1,3 +1,4 @@
+import { readActiveAccountState } from './account-store.mjs';
 import { bold, clipPlain, detectColorDepth, fg, visibleWidth } from './ansi.mjs';
 import { loadConfig } from './config.mjs';
 import { formatUsd } from './pricing.mjs';
@@ -232,7 +233,14 @@ export async function startMonitor({ intervalMs = 1000, once = false, color = tr
     const now = Date.now();
     const config = loadConfig();
     const sessions = listSessions({ baseDir, now, prune: true });
-    const sharedQuota = readSharedQuota({ baseDir, now })?.buckets || null;
+    const activeQuotaKey = readActiveAccountState({ baseDir })?.activeQuotaKey || null;
+    const sharedQuota =
+      readSharedQuota({
+        baseDir,
+        now,
+        accountKey: activeQuotaKey || 'default',
+        allowTopLevelFallback: !activeQuotaKey,
+      })?.buckets || null;
     return renderMonitorFrame(sessions, { now, config, color, sharedQuota });
   };
 

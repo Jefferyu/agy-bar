@@ -347,7 +347,7 @@ eval "$(agy-bar uninstall --remove-skill --purge --print-cleanup)"
 ## 本地开发
 
 ```sh
-npm test            # 运行内置单元测试（118 项，macOS / Linux / Windows × Node 20/22/24 三端 CI）
+npm test            # 运行内置单元测试（120 项，macOS / Linux / Windows × Node 20/22/24 三端 CI）
 npm run preview     # 终端实时预览
 npm run preview:svg # 重新生成 assets/ 下全部 5 张展示 SVG
 npm run stats       # 查看本机统计

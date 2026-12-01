@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,8 @@ import {
   isWeeklyBucketBlocking,
   mergeQuotaSnapshots,
   quotaCachePath,
+  readAllAccountQuotas,
+  readSharedQuota,
   syncSharedQuota,
 } from '../src/quota-sync.mjs';
 
@@ -137,6 +139,168 @@ test('handles epoch-zero sentinels, weekly cap blocking, and account key isolati
       now,
     );
     assert.equal(merged['gemini-5h'].remaining_fraction, 0.94);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('strictly isolates default and named accounts so top-level cache never leaks 100% across accounts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-bar-quota-strict-'));
+  try {
+    const now = Date.parse('2026-11-30T10:00:00Z');
+    const keyA = extractAccountKey({ email: 'main@example.com' });
+    const keyB = extractAccountKey({ email: 'fresh-alt@example.com' });
+
+    // Direction A: Account B writes 100% with later reset times; an unidentified ('default') session must NOT inherit it.
+    syncSharedQuota(
+      {
+        'gemini-5h': { remaining_fraction: 1, reset_time: '2026-11-30T13:41:00Z' },
+        'gemini-weekly': { remaining_fraction: 1, reset_time: '2026-12-07T08:00:00Z' },
+      },
+      { baseDir: dir, now, accountKey: keyB },
+    );
+
+    assert.equal(readSharedQuota({ baseDir: dir, now, accountKey: 'default' }), null);
+    // Global monitor fallback still works when explicitly opted in.
+    const globalFallback = readSharedQuota({ baseDir: dir, now, accountKey: 'default', allowTopLevelFallback: true });
+    assert.equal(globalFallback?.accountKey, keyB);
+    assert.equal(globalFallback?.buckets['gemini-5h']?.remaining_fraction, 1);
+
+    const defaultLive = syncSharedQuota(
+      {
+        'gemini-5h': { remaining_fraction: 0.4719, reset_time: '2026-11-30T13:33:00Z' },
+        'gemini-weekly': { remaining_fraction: 0.0642, reset_time: '2026-12-02T16:38:00Z' },
+      },
+      { baseDir: dir, now: now + 5_000, accountKey: 'default' },
+    );
+    assert.equal(defaultLive['gemini-5h'].remaining_fraction, 0.4719);
+    assert.equal(defaultLive['gemini-weekly'].remaining_fraction, 0.0642);
+    // Writing 'default' must NOT clobber Account B's isolated entry.
+    const allAfterDefault = readAllAccountQuotas({ baseDir: dir, now: now + 5_000 });
+    assert.equal(allAfterDefault[keyB].buckets['gemini-5h'].remaining_fraction, 1);
+    assert.equal(allAfterDefault.default.buckets['gemini-5h'].remaining_fraction, 0.4719);
+
+    // Direction B: Legacy v1 cache under 'default' must NOT leak into a newly seen named account keyA.
+    const legacyDir = mkdtempSync(join(tmpdir(), 'agy-bar-quota-v1-'));
+    try {
+      writeFileSync(
+        quotaCachePath(legacyDir),
+        JSON.stringify({
+          version: 1,
+          accountKey: 'default',
+          updatedAt: now,
+          buckets: {
+            'gemini-5h': { remaining_fraction: 1, reset_time: '2026-11-30T13:41:00Z', reset_ts: Date.parse('2026-11-30T13:41:00Z'), observedAt: now },
+            'gemini-weekly': { remaining_fraction: 1, reset_time: '2026-12-07T08:00:00Z', reset_ts: Date.parse('2026-12-07T08:00:00Z'), observedAt: now },
+          },
+        }),
+        'utf8',
+      );
+      assert.equal(readSharedQuota({ baseDir: legacyDir, now, accountKey: keyA }), null);
+      const resA = syncSharedQuota(
+        {
+          'gemini-5h': { remaining_fraction: 0.4719, reset_time: '2026-11-30T13:33:00Z' },
+          'gemini-weekly': { remaining_fraction: 0.0642, reset_time: '2026-12-02T16:38:00Z' },
+        },
+        { baseDir: legacyDir, now: now + 2_000, accountKey: keyA },
+      );
+      assert.equal(resA['gemini-5h'].remaining_fraction, 0.4719);
+      assert.equal(resA['gemini-weekly'].remaining_fraction, 0.0642);
+    } finally {
+      rmSync(legacyDir, { recursive: true, force: true });
+    }
+
+    // Direction C: Background import seeding (updateTopLevel: false) preserves active top-level accountKey.
+    const importDir = mkdtempSync(join(tmpdir(), 'agy-bar-quota-import-'));
+    try {
+      syncSharedQuota(
+        { 'gemini-5h': { remaining_fraction: 0.47, reset_time: '2026-11-30T13:33:00Z' } },
+        { baseDir: importDir, now, accountKey: keyA },
+      );
+      syncSharedQuota(
+        { 'gemini-5h': { remaining_fraction: 1, reset_time: '2026-11-30T13:41:00Z' } },
+        { baseDir: importDir, now: now + 1_000, accountKey: keyB, updateTopLevel: false },
+      );
+      const raw = JSON.parse(readFileSync(quotaCachePath(importDir), 'utf8'));
+      assert.equal(raw.accountKey, keyA);
+      assert.equal(raw.buckets['gemini-5h'].remaining_fraction, 0.47);
+      assert.equal(raw.accounts[keyB].buckets['gemini-5h'].remaining_fraction, 1);
+    } finally {
+      rmSync(importDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('self-heals conflicting unexpired active windows, backward clock skew, and preserves minute-jitter same-window sync', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-bar-quota-heal-'));
+  try {
+    const now = Date.parse('2026-11-30T10:00:00Z');
+    const key = extractAccountKey({ email: 'solo@example.com' });
+
+    // 1) Poisoned / external-switch cache: 100% with later future resets (3h41m / 6d22h).
+    syncSharedQuota(
+      {
+        'gemini-5h': { remaining_fraction: 1, reset_time: '2026-11-30T13:41:00Z' },
+        'gemini-weekly': { remaining_fraction: 1, reset_time: '2026-12-07T08:00:00Z' },
+      },
+      { baseDir: dir, now, accountKey: key },
+    );
+
+    // 2) Live AGY reports real unexpired active windows (47.19% in 3h33m, 6.42% in 2d6h38m).
+    // Must immediately override & self-heal cache instead of locking at 100% for 6 hours.
+    const healed = syncSharedQuota(
+      {
+        'gemini-5h': { remaining_fraction: 0.4719, reset_time: '2026-11-30T13:33:00Z' },
+        'gemini-weekly': { remaining_fraction: 0.0642, reset_time: '2026-12-02T16:38:00Z' },
+      },
+      { baseDir: dir, now: now + 10_000, accountKey: key },
+    );
+    assert.equal(healed['gemini-5h'].remaining_fraction, 0.4719);
+    assert.equal(healed['gemini-weekly'].remaining_fraction, 0.0642);
+    const cachedAfterHeal = readSharedQuota({ baseDir: dir, now: now + 10_000, accountKey: key });
+    assert.equal(cachedAfterHeal?.buckets['gemini-5h']?.remaining_fraction, 0.4719);
+    assert.equal(cachedAfterHeal?.buckets['gemini-weekly']?.remaining_fraction, 0.0642);
+
+    // 3) Same active window with minute-truncation jitter (42s apart) still picks strictly lower remaining_fraction.
+    const idleWithJitter = syncSharedQuota(
+      { 'gemini-5h': { remaining_fraction: 0.98, reset_time: '2026-11-30T13:33:42Z' } },
+      { baseDir: dir, now: now + 20_000, accountKey: key },
+    );
+    assert.equal(idleWithJitter['gemini-5h'].remaining_fraction, 0.4719);
+
+    // 4) Backward clock skew (cached observedAt in the future) is immediately discarded in favor of live incoming.
+    const skewDir = mkdtempSync(join(tmpdir(), 'agy-bar-quota-skew-'));
+    try {
+      syncSharedQuota(
+        { 'gemini-5h': { remaining_fraction: 1, reset_time: '2026-11-30T13:41:00Z' } },
+        { baseDir: skewDir, now: now + 2 * 60 * 60 * 1000, accountKey: key },
+      );
+      const afterSkew = syncSharedQuota(
+        { 'gemini-5h': { remaining_fraction: 0.47, reset_time: '2026-11-30T13:33:00Z' } },
+        { baseDir: skewDir, now, accountKey: key },
+      );
+      assert.equal(afterSkew['gemini-5h'].remaining_fraction, 0.47);
+    } finally {
+      rmSync(skewDir, { recursive: true, force: true });
+    }
+
+    // 5) mergeQuotaSnapshots picks the more recently observed snapshot when active windows conflict, regardless of order.
+    const mergedConflict = mergeQuotaSnapshots(
+      [
+        {
+          observedAt: now + 60_000,
+          quota: { 'gemini-weekly': { remaining: 0.0642, reset_time: '2026-12-02T16:38:00Z' } },
+        },
+        {
+          observedAt: now,
+          quota: { 'gemini-weekly': { remaining: 1, reset_time: '2026-12-07T08:00:00Z' } },
+        },
+      ],
+      now + 60_000,
+    );
+    assert.equal(mergedConflict['gemini-weekly'].remaining_fraction, 0.0642);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

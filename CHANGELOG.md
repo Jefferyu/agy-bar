@@ -2,6 +2,15 @@
 
 All notable changes to **agy-bar** are documented here.
 
+## [1.5.3] - 2026-11-30
+
+### Fixed
+- **Stuck `100%` Quota Self-Healing & Strict Cross-Account Isolation (`src/quota-sync.mjs`, `src/statusline.mjs`, `src/account-import.mjs`, `src/monitor.mjs`, `src/tui-hook.mjs`)**:
+  - Fixed statusline quotas getting locked at `100%` with stale future reset timers for up to 6 hours when `quota-cache.json` held a later unexpired `reset_time` (from another account or a transient glitch): when incoming and cached buckets both carry unexpired future reset timestamps differing by more than 60s, `pickFresherBucket` now prefers the more recently observed snapshot and immediately self-heals the cache, while preserving expired-window rollover sync and same-window minute-truncation jitter tolerance.
+  - Added backward clock-skew protection (`CLOCK_SKEW_TOLERANCE_MS`) so future-dated cached observations no longer block live updates.
+  - Tightened `readSharedQuota` and `syncSharedQuota` to enforce strict exact-key matching instead of leaking top-level buckets between `'default'` and named accounts; background account imports (`account import`) now seed per-account snapshots without overwriting the active top-level account pointer.
+  - Prevented untracked live `payload.email` logins from inheriting a stale `@alias` or `SWAP→` target in `statusline.mjs`, and fixed inline `/monitor` to unwrap `.buckets` from `readSharedQuota`.
+
 ## [1.5.2] - 2026-11-29
 
 ### Fixed

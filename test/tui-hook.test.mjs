@@ -398,12 +398,15 @@ test('handlePreInvocationPayload executes zero-token /swap and stages exact-sess
     const makeJwt = (email, sub) =>
       `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from(JSON.stringify({ email, sub })).toString('base64url')}.x`;
 
+    const futureExpiry = new Date(Date.now() + 3_600_000).toISOString();
+    const futureReset = new Date(Date.now() + 3 * 3_600_000).toISOString();
+
     const rawA = JSON.stringify({
-      token: { access_token: 'ya29.a', refresh_token: '1//a', expiry: '2026-12-01T00:00:00Z' },
+      token: { access_token: 'ya29.a', refresh_token: '1//a', expiry: futureExpiry },
       id_token: makeJwt('a@example.com', 'sub-a'),
     });
     const rawB = JSON.stringify({
-      token: { access_token: 'ya29.b', refresh_token: '1//b', expiry: '2026-12-01T00:00:00Z' },
+      token: { access_token: 'ya29.b', refresh_token: '1//b', expiry: futureExpiry },
       id_token: makeJwt('b@example.com', 'sub-b'),
     });
 
@@ -482,8 +485,8 @@ test('handlePreInvocationPayload executes zero-token /swap and stages exact-sess
             groups: [
               {
                 buckets: [
-                  { bucketId: 'gemini-5h', remainingFraction: 0.77, resetTime: '2026-12-01T05:00:00Z' },
-                  { bucketId: '3p-5h', remainingFraction: 0.88, resetTime: '2026-12-01T05:00:00Z' },
+                  { bucketId: 'gemini-5h', remainingFraction: 0.77, resetTime: futureReset },
+                  { bucketId: '3p-5h', remainingFraction: 0.88, resetTime: futureReset },
                 ],
               },
             ],

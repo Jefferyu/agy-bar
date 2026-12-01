@@ -416,6 +416,7 @@ export function importExternalAccounts({
         baseDir,
         now,
         accountKey: entry.quotaKey,
+        updateTopLevel: false,
       });
       seededQuotas += 1;
     }

@@ -8,6 +8,8 @@ import { writeFileAtomic } from './fs-atomic.mjs';
 // Go / protobuf zero timestamp ("1970-01-01T00:00:00Z") indicates an unused window, not an expired one.
 export const EPOCH_SENTINEL_MS = 86_400_000;
 export const RESET_TOLERANCE_MS = 5_000;
+export const ACTIVE_WINDOW_TOLERANCE_MS = 60_000;
+export const CLOCK_SKEW_TOLERANCE_MS = 5_000;
 export const MAX_CACHE_AGE_MS = 6 * 60 * 60 * 1000;
 export const MAX_ACCOUNT_QUOTA_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const FRACTION_EPSILON = 1e-6;
@@ -111,7 +113,7 @@ export function pickFresherBucket(incoming, cached, now = Date.now()) {
   if (!incoming) return { bucket: cached, source: 'cached', changedCache: false };
   if (!cached) return { bucket: incoming, source: 'incoming', changedCache: true };
 
-  if (now - cached.observedAt > MAX_CACHE_AGE_MS) {
+  if (now - cached.observedAt > MAX_CACHE_AGE_MS || cached.observedAt - now > CLOCK_SKEW_TOLERANCE_MS) {
     return { bucket: incoming, source: 'incoming', changedCache: true };
   }
 
@@ -120,10 +122,23 @@ export function pickFresherBucket(incoming, cached, now = Date.now()) {
 
   // Case 1 & 2: Both buckets carry real reset timestamps.
   if (inTs !== null && caTs !== null) {
-    if (caTs > inTs + RESET_TOLERANCE_MS) {
+    const bothActive = inTs > now && caTs > now;
+    const tolerance = bothActive ? ACTIVE_WINDOW_TOLERANCE_MS : RESET_TOLERANCE_MS;
+
+    if (bothActive && Math.abs(caTs - inTs) > tolerance) {
+      // A single account cannot legitimately hold two distinct unexpired reset windows for the same bucket.
+      // This occurs after an external account switch without payload.email or a transient bogus reset_time.
+      // Prefer the more recently observed snapshot so live AGY payloads immediately self-heal the cache.
+      if (incoming.observedAt >= cached.observedAt) {
+        return { bucket: incoming, source: 'incoming', changedCache: true };
+      }
       return { bucket: cached, source: 'cached', changedCache: false };
     }
-    if (inTs > caTs + RESET_TOLERANCE_MS) {
+
+    if (caTs > inTs + tolerance) {
+      return { bucket: cached, source: 'cached', changedCache: false };
+    }
+    if (inTs > caTs + tolerance) {
       return { bucket: incoming, source: 'incoming', changedCache: true };
     }
 
@@ -259,25 +274,40 @@ export function readAllAccountQuotas({ baseDir = configDir(homedir()), now = Dat
   return out;
 }
 
-export function readSharedQuota({ baseDir = configDir(homedir()), now = Date.now(), accountKey = 'default' } = {}) {
+export function readSharedQuota({
+  baseDir = configDir(homedir()),
+  now = Date.now(),
+  accountKey = 'default',
+  allowTopLevelFallback = false,
+} = {}) {
   const parsed = readRawQuotaCache(quotaCachePath(baseDir));
   if (!parsed) return null;
 
+  const requestedKey = typeof accountKey === 'string' && accountKey.trim() ? accountKey.trim() : 'default';
+  const hasAccountsMap = Boolean(parsed.accounts && typeof parsed.accounts === 'object');
+
   // Prefer explicit per-account cache entry when present (multi-account safe).
-  const accountEntry = parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts[accountKey] : null;
+  const accountEntry = hasAccountsMap ? parsed.accounts[requestedKey] : null;
   if (accountEntry && typeof accountEntry === 'object' && accountEntry.buckets && typeof accountEntry.buckets === 'object') {
     const updatedAt = nonNeg(accountEntry.updatedAt) ?? nonNeg(parsed.updatedAt) ?? now;
     const buckets = normalizeAccountBucketMap(accountEntry.buckets, updatedAt, now, MAX_CACHE_AGE_MS);
     return {
-      accountKey,
+      accountKey: requestedKey,
       updatedAt,
       buckets,
     };
   }
 
+  // In v2 multi-account caches, never cross-inherit another account's top-level buckets
+  // (nor 'default' <-> named account) unless a read-only global viewer explicitly requests it.
+  if (hasAccountsMap && !allowTopLevelFallback) {
+    return null;
+  }
+
   if (!parsed.buckets || typeof parsed.buckets !== 'object') return null;
-  const cachedAccount = typeof parsed.accountKey === 'string' ? parsed.accountKey : 'default';
-  if (accountKey !== 'default' && cachedAccount !== 'default' && cachedAccount !== accountKey) {
+  const cachedAccount =
+    typeof parsed.accountKey === 'string' && parsed.accountKey.trim() ? parsed.accountKey.trim() : 'default';
+  if (!allowTopLevelFallback && cachedAccount !== requestedKey) {
     return null;
   }
   const updatedAt = nonNeg(parsed.updatedAt) ?? now;
@@ -310,11 +340,12 @@ export function mergeQuotaSnapshots(snapshots = [], now = Date.now()) {
 
 export function syncSharedQuota(
   rawQuota,
-  { baseDir = configDir(homedir()), now = Date.now(), accountKey = 'default' } = {},
+  { baseDir = configDir(homedir()), now = Date.now(), accountKey = 'default', updateTopLevel = true } = {},
 ) {
   if (!rawQuota || typeof rawQuota !== 'object') return rawQuota;
 
-  const existingCache = readSharedQuota({ baseDir, now, accountKey });
+  const resolvedKey = typeof accountKey === 'string' && accountKey.trim() ? accountKey.trim() : 'default';
+  const existingCache = readSharedQuota({ baseDir, now, accountKey: resolvedKey });
   const nextCacheBuckets = existingCache ? { ...existingCache.buckets } : {};
   const mergedQuota = { ...rawQuota };
 
@@ -341,7 +372,7 @@ export function syncSharedQuota(
 
   if (cacheDirty && Object.keys(nextCacheBuckets).length > 0) {
     try {
-      const resolvedKey = accountKey !== 'default' ? accountKey : existingCache?.accountKey || 'default';
+      const existingRaw = readRawQuotaCache(quotaCachePath(baseDir));
       const existingAccounts = readAllAccountQuotas({ baseDir, now });
       const accounts = {};
       for (const [k, entry] of Object.entries(existingAccounts)) {
@@ -354,11 +385,22 @@ export function syncSharedQuota(
         updatedAt: now,
         buckets: nextCacheBuckets,
       };
+      const topKey = updateTopLevel
+        ? resolvedKey
+        : typeof existingRaw?.accountKey === 'string' && existingRaw.accountKey.trim()
+          ? existingRaw.accountKey.trim()
+          : resolvedKey;
+      const topBuckets =
+        topKey === resolvedKey
+          ? nextCacheBuckets
+          : accounts[topKey]?.buckets || existingRaw?.buckets || nextCacheBuckets;
+      const topUpdatedAt =
+        topKey === resolvedKey ? now : accounts[topKey]?.updatedAt || existingRaw?.updatedAt || now;
       const payload = {
         version: 2,
-        accountKey: resolvedKey,
-        updatedAt: now,
-        buckets: nextCacheBuckets,
+        accountKey: topKey,
+        updatedAt: topUpdatedAt,
+        buckets: topBuckets,
         accounts,
       };
       writeFileAtomic(quotaCachePath(baseDir), JSON.stringify(payload) + '\n');

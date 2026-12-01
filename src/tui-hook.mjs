@@ -706,17 +706,24 @@ async function renderAccountsCommand(cmd, { home, env }) {
 }
 
 async function renderMonitorCommand(cmd, { home, env }) {
-  const [configMod, monitorMod, telemetryMod, quotaSyncMod] = await Promise.all([
+  const [configMod, monitorMod, telemetryMod, quotaSyncMod, storeMod] = await Promise.all([
     import('./config.mjs'),
     import('./monitor.mjs'),
     import('./telemetry.mjs'),
     import('./quota-sync.mjs'),
+    import('./account-store.mjs'),
   ]);
   const baseDir = configMod.configDir(home);
   const cfg = configMod.loadConfig(configMod.configPath(home));
   const color = shouldUseColor(cmd.plain, cfg, env);
   const sessions = telemetryMod.listSessions({ baseDir });
-  const sharedQuota = quotaSyncMod.readSharedQuota({ baseDir });
+  const activeQuotaKey = storeMod.readActiveAccountState({ baseDir })?.activeQuotaKey || null;
+  const sharedQuota =
+    quotaSyncMod.readSharedQuota({
+      baseDir,
+      accountKey: activeQuotaKey || 'default',
+      allowTopLevelFallback: !activeQuotaKey,
+    })?.buckets || null;
   const frame = monitorMod
     .renderMonitorFrame(sessions, {
       config: cfg,

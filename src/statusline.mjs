@@ -38,24 +38,26 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
 
     // Resolve and stick this window's owning account (ground-truth payload email match -> sticky session -> active fallback).
     let sessionAccount = null;
+    const liveAccountKey = extractAccountKey(payload, { fallbackAccountKey: null });
+    const hasLiveAccountIdentity = Boolean(liveAccountKey && liveAccountKey !== 'default');
     if (accountIndex.accounts.length > 0) {
-      const liveAccountKey = extractAccountKey(payload, { fallbackAccountKey: null });
-      if (liveAccountKey && liveAccountKey !== 'default') {
+      if (hasLiveAccountIdentity) {
         const byEmail = accountIndex.accounts.find(
           (a) => a.emailHash === liveAccountKey || a.quotaKey === liveAccountKey,
         );
         if (byEmail) sessionAccount = { id: byEmail.id, alias: byEmail.alias, quotaKey: byEmail.quotaKey };
-      }
-      if (!sessionAccount && prevSession?.accountId) {
-        const sticky = accountIndex.accounts.find((a) => a.id === prevSession.accountId);
-        if (sticky) sessionAccount = { id: sticky.id, alias: sticky.alias, quotaKey: sticky.quotaKey };
-      }
-      if (!sessionAccount && prevSession?.accountAlias) {
-        sessionAccount = { id: prevSession.accountId || null, alias: prevSession.accountAlias, quotaKey: null };
-      }
-      if (!sessionAccount && activeAccountState?.activeAccountId) {
-        const activeSlot = accountIndex.accounts.find((a) => a.id === activeAccountState.activeAccountId);
-        if (activeSlot) sessionAccount = { id: activeSlot.id, alias: activeSlot.alias, quotaKey: activeSlot.quotaKey };
+      } else {
+        if (prevSession?.accountId) {
+          const sticky = accountIndex.accounts.find((a) => a.id === prevSession.accountId);
+          if (sticky) sessionAccount = { id: sticky.id, alias: sticky.alias, quotaKey: sticky.quotaKey };
+        }
+        if (!sessionAccount && prevSession?.accountAlias) {
+          sessionAccount = { id: prevSession.accountId || null, alias: prevSession.accountAlias, quotaKey: null };
+        }
+        if (!sessionAccount && activeAccountState?.activeAccountId) {
+          const activeSlot = accountIndex.accounts.find((a) => a.id === activeAccountState.activeAccountId);
+          if (activeSlot) sessionAccount = { id: activeSlot.id, alias: activeSlot.alias, quotaKey: activeSlot.quotaKey };
+        }
       }
     }
 
@@ -206,7 +208,9 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
       maybeTriggerBackgroundPricingSync({ enabled: true, now, env });
     }
 
-    const effectiveAccountId = sessionAccount?.id || activeAccountState?.activeAccountId || null;
+    const effectiveAccountId = hasLiveAccountIdentity
+      ? sessionAccount?.id || null
+      : sessionAccount?.id || activeAccountState?.activeAccountId || null;
     const swapHint =
       config.swapHint !== false && effectiveAccountId
         ? computeSwapHint({
