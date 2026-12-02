@@ -194,6 +194,8 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
         deltaCostUsd: telemetry.turnCostDeltaUsd || 0,
         hasRunningSubagents: activity.runningSubagents > 0,
         allowScan: config.dbTiming,
+        // Cap synchronous cold-scan time per statusline tick so large histories never trip CLI timeouts.
+        scanBudgetMs: 800,
       });
     }
 

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { configDir, configPath } from './config.mjs';
@@ -59,10 +59,6 @@ export function clearPricingMemo() {
 export function readPricingCache({ baseDir = configDir(homedir()) } = {}) {
   const path = pricingCachePath(baseDir);
   try {
-    if (!existsSync(path)) {
-      if (memoCache.path === path) clearPricingMemo();
-      return null;
-    }
     const stat = statSync(path);
     if (memoCache.path === path && memoCache.mtimeMs === stat.mtimeMs) {
       return memoCache.data;
@@ -74,8 +70,13 @@ export function readPricingCache({ baseDir = configDir(homedir()) } = {}) {
       memoCache.data = parsed;
       return parsed;
     }
-  } catch {
-    // Ignore corrupt cache and fall back to built-in rates cleanly.
+  } catch (err) {
+    if (err?.code === 'ENOENT' && memoCache.path === path) {
+      memoCache.path = null;
+      memoCache.mtimeMs = -1;
+      memoCache.data = null;
+    }
+    // Ignore missing or corrupt cache and fall back to built-in rates cleanly.
   }
   return null;
 }
@@ -83,7 +84,6 @@ export function readPricingCache({ baseDir = configDir(homedir()) } = {}) {
 function readCustomPricingFromDisk(home = homedir()) {
   const path = configPath(home);
   try {
-    if (!existsSync(path)) return null;
     const stat = statSync(path);
     if (memoCustom.path === path && memoCustom.mtimeMs === stat.mtimeMs) {
       return memoCustom.data;
@@ -96,7 +96,12 @@ function readCustomPricingFromDisk(home = homedir()) {
     memoCustom.mtimeMs = stat.mtimeMs;
     memoCustom.data = custom;
     return custom;
-  } catch {
+  } catch (err) {
+    if (err?.code === 'ENOENT' && memoCustom.path === path) {
+      memoCustom.path = null;
+      memoCustom.mtimeMs = -1;
+      memoCustom.data = null;
+    }
     return null;
   }
 }
@@ -196,8 +201,7 @@ export function lookupRates(
   return null;
 }
 
-export function estimateCost({ model, input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } = {}, lookupOpts = {}) {
-  const rates = lookupRates(model, lookupOpts);
+function computeCostWithRates({ input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } = {}, rates) {
   if (!rates) {
     return { priced: false, costUsd: 0, cacheSavedUsd: 0, rateLabel: null, rateSource: null };
   }
@@ -218,6 +222,43 @@ export function estimateCost({ model, input = 0, output = 0, cacheRead = 0, cach
     rateLabel: rates.label,
     rateSource: rates.source,
   };
+}
+
+export function createCostEstimator({
+  customPricing = undefined,
+  pricingCache = undefined,
+  useLocalSources = true,
+  home = homedir(),
+  baseDir = configDir(home),
+} = {}) {
+  const resolvedCustom =
+    customPricing !== undefined ? customPricing : useLocalSources ? readCustomPricingFromDisk(home) : null;
+  const resolvedCache =
+    pricingCache !== undefined ? pricingCache : useLocalSources ? readPricingCache({ baseDir }) : null;
+  const rateCache = new Map();
+
+  return function estimateCached(usage = {}) {
+    const raw = String(usage?.model || '').trim();
+    let rates = null;
+    if (raw) {
+      if (rateCache.has(raw)) {
+        rates = rateCache.get(raw);
+      } else {
+        rates = lookupRates(raw, {
+          customPricing: resolvedCustom,
+          pricingCache: resolvedCache,
+          useLocalSources: false,
+        });
+        rateCache.set(raw, rates);
+      }
+    }
+    return computeCostWithRates(usage, rates);
+  };
+}
+
+export function estimateCost({ model, input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } = {}, lookupOpts = {}) {
+  const rates = lookupRates(model, lookupOpts);
+  return computeCostWithRates({ input, output, cacheRead, cacheWrite }, rates);
 }
 
 export function formatUsd(amount) {

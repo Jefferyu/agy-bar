@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { bold, clipPlain, detectColorDepth, fg, visibleWidth } from './ansi.mjs';
 import { configDir } from './config.mjs';
-import { estimateCost, formatUsd } from './pricing.mjs';
+import { createCostEstimator, formatUsd } from './pricing.mjs';
 import { formatTokens, formatTtft, renderBar } from './render.mjs';
 import { ledgerPath } from './telemetry.mjs';
 import { resolvePalette } from './themes.mjs';
@@ -268,13 +268,14 @@ export function aggregateStats(entries, { period = '7d', modelFilter = null, now
   const byDay = new Map();
 
   const sorted = [...filtered].sort((a, b) => a.ts - b.ts);
+  const estimate = createCostEstimator();
   for (const e of sorted) {
     const input = Number(e.input) || 0;
     const output = Number(e.output) || 0;
     const cacheRead = Number(e.cacheRead) || 0;
     const cacheWrite = Number(e.cacheWrite) || 0;
     const thinking = Number(e.thinking) || 0;
-    const est = estimateCost({ model: e.model, input, output, cacheRead, cacheWrite });
+    const est = estimate({ model: e.model, input, output, cacheRead, cacheWrite });
 
     if (e.session) totals.sessions.add(e.session);
     totals.input += input;

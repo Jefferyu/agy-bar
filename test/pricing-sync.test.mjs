@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { clearPricingMemo, estimateCost, lookupRates, normalizeModelKey, readPricingCache } from '../src/pricing.mjs';
+import {
+  clearPricingMemo,
+  createCostEstimator,
+  estimateCost,
+  lookupRates,
+  normalizeModelKey,
+  pricingCachePath,
+  readPricingCache,
+} from '../src/pricing.mjs';
 import {
   extractLiteLlmRates,
   extractModelsDevRates,
@@ -205,5 +213,66 @@ test('syncPricingCache supports ETag 304, fallback to litellm, sanity guard, and
   } finally {
     clearPricingMemo();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createCostEstimator caches disk reads and model lookups while matching estimateCost priority', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-bar-estimator-'));
+  const baseDir = join(home, '.gemini', 'config', 'agy-bar');
+  try {
+    mkdirSync(baseDir, { recursive: true });
+    writeFileSync(
+      join(baseDir, 'config.json'),
+      JSON.stringify({
+        customPricing: {
+          'gemini-4-neon': { input: 9.0, output: 30.0, cacheRead: 0.9, cacheWrite: 9.0 },
+        },
+      }),
+    );
+    writeFileSync(
+      pricingCachePath(baseDir),
+      JSON.stringify({
+        version: 1,
+        source: 'models.dev',
+        rates: {
+          'gemini-4-carbon': { label: 'Gemini 4 Carbon', input: 2.5, output: 12.0, cacheRead: 0.2, cacheWrite: 2.5 },
+        },
+      }),
+    );
+
+    clearPricingMemo();
+    const estimate = createCostEstimator({ home, baseDir });
+
+    // Remove disk files after constructing the estimator to verify hot-loop calls never hit disk again.
+    rmSync(join(baseDir, 'config.json'), { force: true });
+    rmSync(pricingCachePath(baseDir), { force: true });
+
+    const tier1 = estimate({ model: 'Gemini 4 Neon (XHigh)', input: 1_000_000, output: 0, cacheRead: 0 });
+    assert.equal(tier1.priced, true);
+    assert.equal(tier1.rateSource, 'custom');
+    assert.ok(Math.abs(tier1.costUsd - 9.0) < 1e-6);
+
+    const tier2 = estimate({ model: 'Gemini 4 Carbon', input: 1_000_000, output: 0, cacheRead: 0 });
+    assert.equal(tier2.priced, true);
+    assert.equal(tier2.rateSource, 'cache:models.dev');
+    assert.ok(Math.abs(tier2.costUsd - 2.5) < 1e-6);
+
+    const tier3 = estimate({ model: 'Claude Opus 4.6', input: 1_000_000, output: 0, cacheRead: 0 });
+    assert.equal(tier3.priced, true);
+    assert.equal(tier3.rateSource, 'builtin');
+    assert.ok(Math.abs(tier3.costUsd - 5.0) < 1e-6);
+
+    const unknown = estimate({ model: 'Unknown Local Model', input: 100_000 });
+    assert.equal(unknown.priced, false);
+    assert.equal(unknown.costUsd, 0);
+
+    const empty = estimate({ model: '', input: 100_000 });
+    assert.equal(empty.priced, false);
+
+    // Direct readPricingCache invalidates memo cleanly once the file is deleted.
+    assert.equal(readPricingCache({ baseDir }), null);
+  } finally {
+    clearPricingMemo();
+    rmSync(home, { recursive: true, force: true });
   }
 });

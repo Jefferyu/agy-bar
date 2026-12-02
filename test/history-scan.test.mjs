@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,7 @@ import {
   readConversationParentMap,
   resolveModelEnum,
   saveUsageSummary,
+  scanConversationHistory,
 } from '../src/history-scan.mjs';
 
 function encodeVarint(n) {
@@ -87,7 +88,7 @@ test('getOrRefreshUsageSummary returns cached totals and increments live deltas 
         { session: 'conv-live-123456', model: 'Gemini 4 Carbon', ts: now - 3 * 86_400_000, input: 100_000, output: 10_000, cacheRead: 900_000 },
         { session: 'conv-live-123456', model: 'Gemini 4 Carbon', ts: now - 1000, input: 50_000, output: 5_000, cacheRead: 450_000 },
       ],
-      { now },
+      { now, useLocalSources: false },
     );
     assert.equal(initial.todayTokens, 505_000);
     assert.equal(initial.weekTokens, 1_515_000);
@@ -131,7 +132,7 @@ test('computeUsageSummary rolls up nested subagent costs into parent session wit
     'grand-cccc-33333': 'child-bbbb-22222',
   };
 
-  const summary = computeUsageSummary(entries, { now, parentMap });
+  const summary = computeUsageSummary(entries, { now, parentMap, useLocalSources: false });
   // Today total is exact ($3.00 + $1.50 + $0.60 = $5.10), NEVER double-counted.
   assert.equal(summary.todayCostUsd, 5.1);
   // Parent session includes itself + child + grandchild ($5.10).
@@ -186,5 +187,104 @@ test('computeUsageSummary rolls up nested subagent costs into parent session wit
     } finally {
       rmSync(dbDir, { recursive: true, force: true });
     }
+  }
+});
+
+test('scanConversationHistory and getOrRefreshUsageSummary resume budgeted cold scans without losing progress', async () => {
+  let DatabaseSync = null;
+  try {
+    ({ DatabaseSync } = await import('node:sqlite'));
+  } catch {
+    DatabaseSync = null;
+  }
+  if (!DatabaseSync) return;
+
+  const home = mkdtempSync(join(tmpdir(), 'agy-bar-budget-'));
+  const baseDir = join(home, '.gemini', 'config', 'agy-bar');
+  const convDir = join(home, '.gemini', 'antigravity-cli', 'conversations');
+  try {
+    mkdirSync(baseDir, { recursive: true });
+    mkdirSync(convDir, { recursive: true });
+
+    const nowSec = Math.floor(new Date('2026-11-26T12:00:00Z').getTime() / 1000);
+    const makeDb = (name, inputTokens, tsSec, mtimeSec) => {
+      const dbPath = join(convDir, `${name}.db`);
+      const db = new DatabaseSync(dbPath);
+      db.exec('CREATE TABLE steps (step_type INTEGER, status INTEGER, metadata BLOB)');
+      const usage = Buffer.concat([pbVarint(1, 1535), pbVarint(2, inputTokens)]);
+      const meta = Buffer.concat([
+        pbBytes(1, pbTimestamp(tsSec, 0)),
+        pbBytes(8, pbTimestamp(tsSec + 2, 0)),
+        pbBytes(9, usage),
+      ]);
+      db.prepare('INSERT INTO steps VALUES (15, 3, ?)').run(meta);
+      db.close();
+      utimesSync(dbPath, mtimeSec, mtimeSec);
+    };
+
+    // Oldest, middle, newest by mtimeMs so budgeted scans process newest first.
+    makeDb('sess-oldest', 100_000, nowSec - 10 * 86_400, 1_700_000_100);
+    makeDb('sess-middle', 200_000, nowSec - 2 * 86_400, 1_700_000_200);
+    makeDb('sess-newest', 300_000, nowSec - 60, 1_700_000_300);
+
+    // Budget=0 forces exactly 1 uncached DB per tick, persisting progress to scan-cache.json.
+    const pass1 = await scanConversationHistory({ home, baseDir, timeBudgetMs: 0 });
+    assert.equal(pass1.supported, true);
+    assert.equal(pass1.scannedDbs, 1);
+    assert.equal(pass1.cachedDbs, 0);
+    assert.equal(pass1.incomplete, true);
+    assert.equal(pass1.entries.length, 1);
+    assert.equal(pass1.entries[0].session, 'sess-newest');
+
+    const pass2 = await scanConversationHistory({ home, baseDir, timeBudgetMs: 0 });
+    assert.equal(pass2.scannedDbs, 1);
+    assert.equal(pass2.cachedDbs, 1);
+    assert.equal(pass2.incomplete, true);
+    assert.equal(pass2.entries.length, 2);
+
+    const pass3 = await scanConversationHistory({ home, baseDir, timeBudgetMs: 0 });
+    assert.equal(pass3.scannedDbs, 1);
+    assert.equal(pass3.cachedDbs, 2);
+    assert.equal(pass3.incomplete, false);
+    assert.equal(pass3.entries.length, 3);
+
+    // Reset cache and verify getOrRefreshUsageSummary automatically resumes partial summaries until complete.
+    rmSync(join(baseDir, 'scan-cache.json'), { force: true });
+    rmSync(join(baseDir, 'usage-summary.json'), { force: true });
+    const nowMs = nowSec * 1000;
+
+    const sum1 = await getOrRefreshUsageSummary({ home, baseDir, now: nowMs, scanBudgetMs: 0 });
+    assert.equal(sum1.partial, true);
+    assert.equal(sum1.todayTokens, 300_000);
+    assert.equal(sum1.totalTokens, 300_000);
+
+    const sum2 = await getOrRefreshUsageSummary({ home, baseDir, now: nowMs + 1000, scanBudgetMs: 0 });
+    assert.equal(sum2.partial, true);
+    assert.equal(sum2.todayTokens, 300_000);
+    assert.equal(sum2.totalTokens, 500_000);
+
+    const sum3 = await getOrRefreshUsageSummary({ home, baseDir, now: nowMs + 2000, scanBudgetMs: 0 });
+    assert.equal(sum3.partial, undefined);
+    assert.equal(sum3.todayTokens, 300_000);
+    assert.equal(sum3.weekTokens, 500_000);
+    assert.equal(sum3.totalTokens, 600_000);
+
+    // Verify local-day boundary exclusion (yesterday 23:59:59.999 and tomorrow 00:00:00.000 are excluded from today).
+    const nowDate = new Date(nowMs);
+    const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+    const tomorrowStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 1).getTime();
+    const boundary = computeUsageSummary(
+      [
+        { session: 's-prev', model: 'Gemini 4 Neon', ts: todayStart - 1, input: 100, output: 0, cacheRead: 0 },
+        { session: 's-start', model: 'Gemini 4 Neon', ts: todayStart, input: 200, output: 0, cacheRead: 0 },
+        { session: 's-end', model: 'Gemini 4 Neon', ts: tomorrowStart - 1, input: 300, output: 0, cacheRead: 0 },
+        { session: 's-next', model: 'Gemini 4 Neon', ts: tomorrowStart, input: 400, output: 0, cacheRead: 0 },
+      ],
+      { now: nowMs, useLocalSources: false },
+    );
+    assert.equal(boundary.todayTokens, 500);
+    assert.equal(boundary.totalTokens, 1000);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

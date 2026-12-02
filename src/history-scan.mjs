@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { configDir } from './config.mjs';
 import { writeFileAtomic } from './fs-atomic.mjs';
-import { estimateCost } from './pricing.mjs';
+import { createCostEstimator } from './pricing.mjs';
 import { decodePbFields, parseStepTimingMetadata } from './step-timing.mjs';
 
 const MODEL_ENUM_MAP = Object.freeze({
@@ -154,16 +154,32 @@ export async function readConversationParentMap({ home = homedir(), dbPaths = nu
   return map;
 }
 
-export function computeUsageSummary(entries, { now = Date.now(), parentMap = null } = {}) {
+export function computeUsageSummary(
+  entries,
+  {
+    now = Date.now(),
+    parentMap = null,
+    home = homedir(),
+    baseDir = configDir(home),
+    customPricing = undefined,
+    pricingCache = undefined,
+    useLocalSources = true,
+  } = {},
+) {
   const nowDate = new Date(now);
   const todayKey = localDateKey(now);
   const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const tomorrowStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 1).getTime();
   const weekStart = todayStart - 6 * 24 * 60 * 60 * 1000;
   const monthStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).getTime();
   const recentCutoff = now - 48 * 60 * 60 * 1000;
   const parents = normalizeParentMap(parentMap);
+  const estimate = createCostEstimator({ home, baseDir, customPricing, pricingCache, useLocalSources });
+  const lineageCache = new Map();
 
   const sessionLineage = (sid) => {
+    const cached = lineageCache.get(sid);
+    if (cached) return cached;
     const chain = [];
     const seen = new Set();
     let cur = sid;
@@ -172,6 +188,7 @@ export function computeUsageSummary(entries, { now = Date.now(), parentMap = nul
       chain.push(cur);
       cur = parents.get(cur) || null;
     }
+    lineageCache.set(sid, chain);
     return chain;
   };
 
@@ -187,7 +204,7 @@ export function computeUsageSummary(entries, { now = Date.now(), parentMap = nul
     const tok = (Number(e.input) || 0) + (Number(e.output) || 0) + (Number(e.cacheRead) || 0) + (Number(e.cacheWrite) || 0);
     if (tok <= 0) continue;
     totalTokens += tok;
-    const isToday = typeof e.ts === 'number' && localDateKey(e.ts) === todayKey;
+    const isToday = typeof e.ts === 'number' && e.ts >= todayStart && e.ts < tomorrowStart;
     if (typeof e.ts === 'number') {
       if (isToday) todayTokens += tok;
       if (e.ts >= weekStart) weekTokens += tok;
@@ -200,7 +217,7 @@ export function computeUsageSummary(entries, { now = Date.now(), parentMap = nul
       for (const id of lineage) recentSessions.add(id);
     }
 
-    const est = estimateCost(e);
+    const est = estimate(e);
     if (est.priced && est.costUsd > 0) {
       if (isToday) todayCostUsd += est.costUsd;
       for (const id of lineage) {
@@ -280,6 +297,7 @@ export async function getOrRefreshUsageSummary({
   deltaCostUsd = 0,
   hasRunningSubagents = false,
   allowScan = true,
+  scanBudgetMs = Infinity,
   fallbackEntries = null,
   parentMap = null,
 } = {}) {
@@ -288,7 +306,13 @@ export async function getOrRefreshUsageSummary({
   const shortSid = sessionId ? String(sessionId).slice(0, 16) : null;
   const effectiveMaxAgeMs = hasRunningSubagents ? Math.min(maxAgeMs, 20_000) : maxAgeMs;
 
-  if (existing && existing.date === todayKey && typeof existing.updatedAt === 'number' && now - existing.updatedAt < effectiveMaxAgeMs) {
+  if (
+    existing &&
+    !existing.partial &&
+    existing.date === todayKey &&
+    typeof existing.updatedAt === 'number' &&
+    now - existing.updatedAt < effectiveMaxAgeMs
+  ) {
     if (deltaTokens > 0 || deltaCostUsd > 0) {
       const nextRecent = { ...(existing.recentSessionCosts || {}) };
       if (shortSid && deltaCostUsd > 0) {
@@ -309,16 +333,23 @@ export async function getOrRefreshUsageSummary({
   }
 
   if (allowScan) {
-    const scan = await scanConversationHistory({ home, baseDir, sourceFilter: 'all', useCache: true });
+    const scan = await scanConversationHistory({
+      home,
+      baseDir,
+      sourceFilter: 'all',
+      useCache: true,
+      timeBudgetMs: scanBudgetMs,
+    });
     if (scan.supported && scan.entries.length > 0) {
       const resolvedParents = parentMap || (await readConversationParentMap({ home }));
-      const summary = computeUsageSummary(scan.entries, { now, parentMap: resolvedParents });
+      const summary = computeUsageSummary(scan.entries, { now, parentMap: resolvedParents, home, baseDir });
+      if (scan.incomplete) summary.partial = true;
       return attachSessionCost(saveUsageSummary(summary, { baseDir }), sessionId);
     }
   }
 
   if (Array.isArray(fallbackEntries) && fallbackEntries.length > 0) {
-    const summary = computeUsageSummary(fallbackEntries, { now, parentMap });
+    const summary = computeUsageSummary(fallbackEntries, { now, parentMap, home, baseDir });
     return attachSessionCost(saveUsageSummary(summary, { baseDir }), sessionId);
   }
 
@@ -377,13 +408,17 @@ export async function scanConversationHistory({
   roots = null,
   sourceFilter = 'all',
   useCache = true,
+  timeBudgetMs = Infinity,
 } = {}) {
   let DatabaseSync;
   try {
     ({ DatabaseSync } = await import('node:sqlite'));
   } catch {
-    return { supported: false, entries: [], scannedDbs: 0, cachedDbs: 0 };
+    return { supported: false, entries: [], scannedDbs: 0, cachedDbs: 0, incomplete: false };
   }
+
+  const startedAt = Date.now();
+  const hasBudget = typeof timeBudgetMs === 'number' && Number.isFinite(timeBudgetMs) && timeBudgetMs >= 0;
 
   const targetRoots = (roots || defaultConversationRoots(home)).filter(
     (r) => (sourceFilter === 'all' || r.source === sourceFilter) && existsSync(r.dir),
@@ -393,9 +428,11 @@ export async function scanConversationHistory({
   const cache = useCache ? loadScanCache(cacheFile) : { version: CACHE_SCHEMA_VERSION, files: {} };
   const nextFiles = {};
   const entries = [];
+  const pending = [];
   let scannedDbs = 0;
   let cachedDbs = 0;
   let cacheDirty = false;
+  let incomplete = false;
 
   for (const { source, dir } of targetRoots) {
     let filenames = [];
@@ -422,36 +459,74 @@ export async function scanConversationHistory({
         continue;
       }
 
-      const session = file.replace(/\.db$/i, '');
-      const dbEntries = [];
-      let db;
-      try {
-        db = new DatabaseSync(fullPath, { readOnly: true });
-        scannedDbs += 1;
-        const rows = db.prepare('SELECT metadata FROM steps WHERE step_type = 15 AND status = 3').all();
-        for (const row of rows) {
-          const parsed = parseStepUsageMetadata(row.metadata, { session, source });
-          if (parsed) dbEntries.push(parsed);
-        }
-      } catch {
-        // Skip unreadable or locked DB files cleanly.
-      } finally {
-        try {
-          db?.close();
-        } catch {
-          // Ignore close errors.
-        }
-      }
-
-      nextFiles[fullPath] = { mtimeMs: stat.mtimeMs, size: stat.size, entries: dbEntries };
-      cacheDirty = true;
-      for (const item of dbEntries) entries.push(item);
+      pending.push({
+        source,
+        file,
+        fullPath,
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        prevCached: cached && Array.isArray(cached.entries) ? cached : null,
+      });
     }
   }
 
-  if (useCache && (cacheDirty || Object.keys(cache.files).length !== Object.keys(nextFiles).length)) {
+  // Scan most recently modified conversations first so live/today totals stabilize immediately.
+  if (pending.length > 1) {
+    pending.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  }
+
+  for (let i = 0; i < pending.length; i += 1) {
+    if (i > 0 && hasBudget && Date.now() - startedAt >= timeBudgetMs) {
+      incomplete = true;
+      for (let j = i; j < pending.length; j += 1) {
+        const skipped = pending[j];
+        if (skipped.prevCached) {
+          nextFiles[skipped.fullPath] = skipped.prevCached;
+          for (const item of skipped.prevCached.entries) entries.push(item);
+        }
+      }
+      break;
+    }
+
+    const { source, file, fullPath, mtimeMs, size, prevCached } = pending[i];
+    const session = file.replace(/\.db$/i, '');
+    const dbEntries = [];
+    let db;
+    let readOk = false;
+    try {
+      db = new DatabaseSync(fullPath, { readOnly: true });
+      scannedDbs += 1;
+      const rows = db.prepare('SELECT metadata FROM steps WHERE step_type = 15 AND status = 3').all();
+      for (const row of rows) {
+        const parsed = parseStepUsageMetadata(row.metadata, { session, source });
+        if (parsed) dbEntries.push(parsed);
+      }
+      readOk = true;
+    } catch {
+      // Skip unreadable or locked DB files cleanly.
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+
+    if (!readOk && prevCached) {
+      nextFiles[fullPath] = prevCached;
+      for (const item of prevCached.entries) entries.push(item);
+      continue;
+    }
+
+    nextFiles[fullPath] = { mtimeMs, size, entries: dbEntries };
+    cacheDirty = true;
+    for (const item of dbEntries) entries.push(item);
+  }
+
+  const cacheKeysChanged = !incomplete && Object.keys(cache.files).length !== Object.keys(nextFiles).length;
+  if (useCache && (cacheDirty || cacheKeysChanged)) {
     saveScanCache(cacheFile, { version: CACHE_SCHEMA_VERSION, files: nextFiles });
   }
 
-  return { supported: true, entries, scannedDbs, cachedDbs };
+  return { supported: true, entries, scannedDbs, cachedDbs, incomplete };
 }
