@@ -2,6 +2,16 @@
 
 All notable changes to **agy-bar** are documented here.
 
+## [1.5.4] - 2026-12-03
+
+### Fixed
+- **Stop Unexpected Account Reverts, Isolate Multi-Tab `/swap` Handoffs & Fix Real AGY Transcript Digest (`src/account-store.mjs`, `src/keyring.mjs`, `src/handoff.mjs`, `src/tui-hook.mjs`, `src/proxy.mjs`, `src/account-quota.mjs`, `bin/agy-bar.mjs`)**:
+  - Fixed `syncActiveAccountBeforeLaunch` forcefully reverting intentional external logins (`agy /login`, Cockpit Tools, Antigravity Desktop) back to the old `state.json` account on every `agy` launch: it now adopts fresh logins (changed `refresh_token`), unchanged external switches, and switches with no live running session for the previous account, while still repairing genuine background-terminal hourly token refreshes.
+  - Fixed `updateAccountRefreshMetadata` (`/swap refresh` / `account refresh`) so refreshing quotas never overwrites live OS Keychain credentials if the active Keychain currently belongs to a different account.
+  - Hardened `writeActiveAgyCredential` to clear stale Keychain slots on `KEYRING_UNAVAILABLE` fallback and surface keyring warnings cleanly in CLI and `/swap` output.
+  - Isolated `/swap` pending handoff markers per wrapper process (`handoffs/pending-<AGY_BAR_WRAPPER_PID>.json`) with `realpathSync` path normalization, excluded the current session's own `accountId` (instead of global `state.json`) during multi-tab `/swap` and `autoHandoff`, re-verified credentials before each resumed hop in `launchAgyWithProxy`, and routed `switch --handoff` / `agy-bar handoff` through `runManagedAgy` so consecutive `/swap` → `/exit` hops keep working.
+  - Fixed `extractTranscriptDigest` to parse real AGY `transcript.jsonl` records (`USER_INPUT` unwrapping `<USER_REQUEST>` and `PLANNER_RESPONSE` assistant replies while skipping `GENERIC` tool stdout and `SYSTEM_MESSAGE`).
+
 ## [1.5.3] - 2026-11-30
 
 ### Fixed

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { sanitizeText } from './ansi.mjs';
@@ -25,8 +25,19 @@ const ARTIFACT_PRIORITY = Object.freeze([
 function normalizePathForCompare(p, platform = process.platform) {
   const raw = String(p ?? '').trim();
   if (!raw) return '';
-  const resolved = resolve(raw).replace(/[\\/]+$/, '');
+  let resolved = resolve(raw);
+  try {
+    resolved = realpathSync(resolved);
+  } catch {
+    // Path may not exist yet; keep resolved path.
+  }
+  resolved = resolved.replace(/[\\/]+$/, '');
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function normalizeWrapperPid(pid) {
+  const n = Number(pid);
+  return Number.isInteger(n) && n > 1 ? n : null;
 }
 
 function redactInlineSecrets(text) {
@@ -115,8 +126,30 @@ export function latestHandoffFilePath(baseDir = configDir(homedir())) {
   return join(baseDir, 'handoffs', 'latest.md');
 }
 
-export function pendingHandoffFilePath(baseDir = configDir(homedir())) {
-  return join(baseDir, 'handoffs', 'pending.json');
+export function pendingHandoffFilePath(baseDir = configDir(homedir()), wrapperPid = null) {
+  const pid = normalizeWrapperPid(wrapperPid);
+  return join(baseDir, 'handoffs', pid ? `pending-${pid}.json` : 'pending.json');
+}
+
+function pruneStalePendingHandoffs(baseDir, { maxAgeMs = 15 * 60 * 1000, now = Date.now() } = {}) {
+  const dir = join(baseDir, 'handoffs');
+  if (!existsSync(dir)) return;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!/^pending-\d+\.json$/.test(name)) continue;
+      const fullPath = join(dir, name);
+      try {
+        const st = statSync(fullPath);
+        if (now - st.mtimeMs > maxAgeMs) {
+          rmSync(fullPath, { force: true });
+        }
+      } catch {
+        // Ignore individual file errors.
+      }
+    }
+  } catch {
+    // Ignore directory scan errors.
+  }
 }
 
 export function writePendingHandoff(
@@ -127,11 +160,13 @@ export function writePendingHandoff(
     toAlias = null,
     toId = null,
     family = 'auto',
+    wrapperPid = null,
     createdAt = Date.now(),
   } = {},
   { baseDir = configDir(homedir()) } = {},
 ) {
-  const filePath = pendingHandoffFilePath(baseDir);
+  const pid = normalizeWrapperPid(wrapperPid);
+  const filePath = pendingHandoffFilePath(baseDir, pid);
   const record = {
     version: 1,
     conversationId: typeof conversationId === 'string' && conversationId.trim() ? conversationId.trim() : null,
@@ -140,20 +175,15 @@ export function writePendingHandoff(
     toAlias: toAlias || null,
     toId: toId || null,
     family: family || 'auto',
+    wrapperPid: pid,
     createdAt: Number(createdAt) || Date.now(),
   };
   writeFileAtomic(filePath, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
+  pruneStalePendingHandoffs(baseDir, { now: record.createdAt });
   return { path: filePath, record };
 }
 
-export function readPendingHandoff({
-  baseDir = configDir(homedir()),
-  cwd = null,
-  maxAgeMs = 15 * 60 * 1000,
-  now = Date.now(),
-  platform = process.platform,
-} = {}) {
-  const filePath = pendingHandoffFilePath(baseDir);
+function readValidPendingRecord(filePath, { cwd = null, requireCwdMatch = true, maxAgeMs = 15 * 60 * 1000, now = Date.now(), platform = process.platform } = {}) {
   if (!existsSync(filePath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
@@ -162,7 +192,7 @@ export function readPendingHandoff({
     if (!Number.isFinite(createdAt) || now - createdAt > maxAgeMs || createdAt > now + 60_000) {
       return null;
     }
-    if (cwd && parsed.cwd && normalizePathForCompare(cwd, platform) !== normalizePathForCompare(parsed.cwd, platform)) {
+    if (requireCwdMatch && cwd && parsed.cwd && normalizePathForCompare(cwd, platform) !== normalizePathForCompare(parsed.cwd, platform)) {
       return null;
     }
     return parsed;
@@ -171,21 +201,86 @@ export function readPendingHandoff({
   }
 }
 
-export function consumePendingHandoff({
+export function readPendingHandoff({
   baseDir = configDir(homedir()),
   cwd = null,
+  wrapperPid = null,
   maxAgeMs = 15 * 60 * 1000,
   now = Date.now(),
   platform = process.platform,
 } = {}) {
-  const pending = readPendingHandoff({ baseDir, cwd, maxAgeMs, now, platform });
-  if (!pending) return null;
+  const pid = normalizeWrapperPid(wrapperPid);
+  if (pid) {
+    // Exact wrapper PID match: immune to multi-tab theft and symlink/subdirectory cwd drift.
+    const pidRecord = readValidPendingRecord(pendingHandoffFilePath(baseDir, pid), {
+      cwd,
+      requireCwdMatch: false,
+      maxAgeMs,
+      now,
+      platform,
+    });
+    if (pidRecord) return pidRecord;
+  }
+
+  const shared = readValidPendingRecord(pendingHandoffFilePath(baseDir, null), {
+    cwd,
+    requireCwdMatch: true,
+    maxAgeMs,
+    now,
+    platform,
+  });
+  if (!shared) return null;
+  // Never steal a handoff that explicitly belongs to a different wrapper process.
+  const sharedPid = normalizeWrapperPid(shared.wrapperPid);
+  if (pid && sharedPid && sharedPid !== pid) return null;
+  return shared;
+}
+
+export function consumePendingHandoff({
+  baseDir = configDir(homedir()),
+  cwd = null,
+  wrapperPid = null,
+  maxAgeMs = 15 * 60 * 1000,
+  now = Date.now(),
+  platform = process.platform,
+} = {}) {
+  const pid = normalizeWrapperPid(wrapperPid);
+  if (pid) {
+    const pidPath = pendingHandoffFilePath(baseDir, pid);
+    const pidRecord = readValidPendingRecord(pidPath, {
+      cwd,
+      requireCwdMatch: false,
+      maxAgeMs,
+      now,
+      platform,
+    });
+    if (pidRecord) {
+      try {
+        rmSync(pidPath, { force: true });
+      } catch {
+        // Non-fatal cleanup error.
+      }
+      return pidRecord;
+    }
+  }
+
+  const sharedPath = pendingHandoffFilePath(baseDir, null);
+  const shared = readValidPendingRecord(sharedPath, {
+    cwd,
+    requireCwdMatch: true,
+    maxAgeMs,
+    now,
+    platform,
+  });
+  if (!shared) return null;
+  const sharedPid = normalizeWrapperPid(shared.wrapperPid);
+  if (pid && sharedPid && sharedPid !== pid) return null;
   try {
-    rmSync(pendingHandoffFilePath(baseDir), { force: true });
+    rmSync(sharedPath, { force: true });
   } catch {
     // Non-fatal cleanup error.
   }
-  return pending;
+  return shared;
 }
 
 export function findLatestConversationForCwd(
@@ -259,12 +354,24 @@ export function findLatestConversationForCwd(
 function extractTextFromEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
 
+  const entryType = String(entry.type || '').toUpperCase();
+  if (entryType === 'SYSTEM_MESSAGE' || entryType === 'GENERIC') return null;
+
   const msg = entry.message && typeof entry.message === 'object' ? entry.message : entry;
   const rawRole = String(msg.role || entry.role || entry.type || entry.author || '').toLowerCase();
   let role = null;
-  if (rawRole.includes('user') || rawRole === 'human') role = 'User';
-  else if (rawRole.includes('assistant') || rawRole.includes('model') || rawRole === 'agent') role = 'Assistant';
-  else return null;
+  if (entryType === 'USER_INPUT' || rawRole.includes('user') || rawRole === 'human') {
+    role = 'User';
+  } else if (
+    entryType === 'PLANNER_RESPONSE' ||
+    rawRole.includes('assistant') ||
+    rawRole.includes('model') ||
+    rawRole === 'agent'
+  ) {
+    role = 'Assistant';
+  } else {
+    return null;
+  }
 
   let text = '';
   const content = msg.content ?? msg.text ?? msg.parts ?? entry.text ?? entry.content;
@@ -281,6 +388,14 @@ function extractTextFromEntry(entry) {
       }
     }
     text = parts.join(' ');
+  }
+
+  // Unwrap AGY's `<USER_REQUEST>...</USER_REQUEST>` envelope so metadata boilerplate doesn't consume snippet budget.
+  if (role === 'User' && text.includes('<USER_REQUEST>')) {
+    const reqMatch = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(text);
+    if (reqMatch && reqMatch[1].trim()) {
+      text = reqMatch[1];
+    }
   }
 
   const cleaned = redactInlineSecrets(sanitizeText(text).replace(/\s+/g, ' ').trim());

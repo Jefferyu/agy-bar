@@ -503,6 +503,41 @@ test('handlePreInvocationPayload executes zero-token /swap and stages exact-sess
     assert.ok(refMsg.includes('Refreshed 1 account(s) (0 tokens)'));
     assert.ok(refMsg.includes('77%'));
     assert.ok(refMsg.includes('88%'));
+
+    // Multi-tab `/swap` (next) excludes THIS session's own accountId (not global state.activeAccountId)
+    // and stages a wrapper-PID-isolated pending handoff file!
+    const { mkdirSync: mkDir, writeFileSync: writeFile } = await import('node:fs');
+    const sessDir = join(baseDir, 'sessions');
+    mkDir(sessDir, { recursive: true });
+    // Tab 1 is running acctA, while Tab 2 switched global state.activeAccountId -> acctB!
+    switchToAccount('acctB', { baseDir, home: fakeHome, keyring: memKeyring });
+    writeFile(
+      join(sessDir, 'conv-tab-one.json'),
+      JSON.stringify({ sessionId: 'conv-tab-one', accountId: aSlot.id, accountAlias: 'acctA', updatedAt: Date.now() }),
+      'utf8',
+    );
+    // Give both accounts positive weight so acctB is auto-selectable.
+    await handlePreInvocationPayload(
+      { invocationNum: 0, lastUserInput: '/swap weight acctA 80 acctB 80 --plain' },
+      { home: fakeHome, env: {}, keyring: memKeyring },
+    );
+    const tabOneSwap = await handlePreInvocationPayload(
+      {
+        invocationNum: 0,
+        lastUserInput: '/swap --plain',
+        conversationId: 'conv-tab-one',
+        cwd: '/tmp/tab-one-repo',
+        modelName: 'gemini-4-neon',
+      },
+      { home: fakeHome, env: { AGY_BAR_PROXY_WRAPPER: '1', AGY_BAR_WRAPPER_PID: '42424' }, keyring: memKeyring },
+    );
+    const tabOneMsg = tabOneSwap.injectSteps[0].errorMessage.userMessage;
+    assert.ok(tabOneMsg.includes('-> acctB') || tabOneMsg.includes('Switched account: acctB'));
+    const pidPending = readPendingHandoff({ baseDir, cwd: '/tmp/other-dir', wrapperPid: 42424 });
+    assert.equal(pidPending?.conversationId, 'conv-tab-one');
+    assert.equal(pidPending?.toAlias, 'acctB');
+    // Unrelated wrapper PID in the exact same repo must NOT see Tab 1's pending handoff.
+    assert.equal(readPendingHandoff({ baseDir, cwd: '/tmp/tab-one-repo', wrapperPid: 99999 }), null);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

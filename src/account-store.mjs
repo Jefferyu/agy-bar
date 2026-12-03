@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -198,6 +199,43 @@ function isPidAlive(pid) {
   } catch (err) {
     return err?.code === 'EPERM';
   }
+}
+
+function hasLiveSessionForAccount(accountId, { baseDir, now }) {
+  const sDir = join(baseDir, 'sessions');
+  if (!existsSync(sDir)) return { hasTelemetry: false, isLive: false };
+  let files;
+  try {
+    files = readdirSync(sDir).filter((name) => name.endsWith('.json'));
+  } catch {
+    return { hasTelemetry: false, isLive: false };
+  }
+  if (files.length === 0) return { hasTelemetry: false, isLive: false };
+
+  const MAX_PID_SESSION_AGE_MS = 2 * 60 * 60 * 1000;
+  const MAX_NO_PID_SESSION_AGE_MS = 2 * 60 * 1000;
+
+  for (const name of files) {
+    try {
+      const data = JSON.parse(readFileSync(join(sDir, name), 'utf8'));
+      if (!data || data.accountId !== accountId) continue;
+      const updatedAt = Number(data.updatedAt || 0);
+      if (!Number.isFinite(updatedAt) || updatedAt <= 0) continue;
+      const ageMs = now - updatedAt;
+      if (ageMs < -60_000) continue;
+      const hostPid = Number(data.lastTabHostPid || 0);
+      if (Number.isInteger(hostPid) && hostPid > 1) {
+        if (ageMs <= MAX_PID_SESSION_AGE_MS && isPidAlive(hostPid)) {
+          return { hasTelemetry: true, isLive: true };
+        }
+      } else if (ageMs <= MAX_NO_PID_SESSION_AGE_MS) {
+        return { hasTelemetry: true, isLive: true };
+      }
+    } catch {
+      // Ignore malformed session telemetry file.
+    }
+  }
+  return { hasTelemetry: true, isLive: false };
 }
 
 export function withAccountLock(fn, { baseDir = configDir(homedir()), timeoutMs = LOCK_TIMEOUT_MS } = {}) {
@@ -867,7 +905,7 @@ export function saveRawAccountCredential(
   );
 }
 
-function writebackOutgoingSlot(index, state, outgoingRaw, { baseDir, keyring, now }) {
+function writebackOutgoingSlot(index, state, outgoingRaw, { baseDir, keyring, now, excludeSlotId = null }) {
   if (!outgoingRaw) return { wroteBack: false, slot: null };
   let outgoingInfo;
   try {
@@ -890,6 +928,7 @@ function writebackOutgoingSlot(index, state, outgoingRaw, { baseDir, keyring, no
   }
 
   if (!outgoingSlot) return { wroteBack: false, slot: null };
+  if (excludeSlotId && outgoingSlot.id === excludeSlotId) return { wroteBack: false, slot: outgoingSlot };
 
   const tokenChanged =
     outgoingInfo.accessTokenHash !== outgoingSlot.accessTokenHash ||
@@ -958,11 +997,18 @@ export function switchToAccount(
         outgoing = null;
       }
 
-      // Preserve any hourly access_token refresh on the outgoing account before swapping.
-      const writeback = writebackOutgoingSlot(index, state, outgoing?.raw || null, { baseDir, keyring, now });
+      // Preserve any hourly access_token refresh on the outgoing account before swapping
+      // (skip when explicitly re-activating the exact same slot from vault).
+      const writeback = writebackOutgoingSlot(index, state, outgoing?.raw || null, {
+        baseDir,
+        keyring,
+        now,
+        excludeSlotId: targetSlot.id,
+      });
 
+      let writeRes;
       try {
-        writeActiveAgyCredential(targetInfo.raw, { home, keyring });
+        writeRes = writeActiveAgyCredential(targetInfo.raw, { home, keyring });
       } catch (err) {
         // Atomic rollback to outgoing credential if write failed halfway.
         if (outgoing?.raw) {
@@ -997,6 +1043,8 @@ export function switchToAccount(
         switched: true,
         fromAlias: writeback.slot?.alias || null,
         wroteBackOutgoing: writeback.wroteBack,
+        wroteKeyring: Boolean(writeRes?.wroteKeyring),
+        keyringWarning: writeRes?.keyringWarning || null,
         account: index.accounts[targetIdx] || targetSlot,
       };
     },
@@ -1066,7 +1114,54 @@ export function syncActiveAccountBeforeLaunch({
         return { active: true, synced: false, refreshedWriteback: wb.wroteBack, alias: desired.alias };
       }
 
-      // Drift detected: an older terminal refreshed `matched` and overwrote active credentials!
+      // Distinguish genuine background hourly token refresh by another running `agy` terminal
+      // from an intentional external login/switch (e.g., `agy /login`, Cockpit Tools, or Antigravity Desktop):
+      //   - A fresh `/login` mints a new refresh_token (refreshTokenChanged === true).
+      //   - An external switcher writing a stored token keeps the same access_token (accessTokenChanged === false).
+      //   - Even if an external switcher refreshed access_token, no live `agy` session is running `matched`.
+      // Only treat it as drift when the SAME refresh_token produced a NEW access_token AND (when session telemetry
+      // exists) a live `agy` session is actually running `matched`. Otherwise adopt the user's current Keychain login!
+      const sameRefreshToken = Boolean(
+        currentInfo.refreshTokenHash &&
+          matched.refreshTokenHash &&
+          currentInfo.refreshTokenHash === matched.refreshTokenHash,
+      );
+      const accessTokenChanged = Boolean(
+        currentInfo.accessTokenHash && currentInfo.accessTokenHash !== matched.accessTokenHash,
+      );
+      const sessionProbe = hasLiveSessionForAccount(matched.id, { baseDir, now });
+      const looksLikeBackgroundRefreshDrift =
+        sameRefreshToken && accessTokenChanged && (!sessionProbe.hasTelemetry || sessionProbe.isLive);
+
+      if (!looksLikeBackgroundRefreshDrift) {
+        // Respect intentional external login / switch: preserve any fresh token into `matched` and follow it in state.json.
+        const wb = writebackOutgoingSlot(index, { activeAccountId: matched.id }, current.raw, { baseDir, keyring, now });
+        const matchedIdx = index.accounts.findIndex((a) => a.id === matched.id);
+        const adoptedSlot = (matchedIdx >= 0 ? index.accounts[matchedIdx] : null) || wb.slot || matched;
+        if (matchedIdx >= 0) {
+          index.accounts[matchedIdx] = { ...adoptedSlot, lastUsedAt: now };
+        }
+        writeAccountIndex(index, { baseDir });
+        writeActiveAccountState(
+          {
+            activeAccountId: adoptedSlot.id,
+            activeQuotaKey: adoptedSlot.quotaKey,
+            lastSwitchAt: now,
+            updatedAt: now,
+          },
+          { baseDir },
+        );
+        return {
+          active: true,
+          synced: false,
+          adoptedExternal: true,
+          reason: 'external-switch-adopted',
+          previousAlias: desired.alias,
+          alias: adoptedSlot.alias,
+        };
+      }
+
+      // Drift detected: an older running terminal refreshed `matched` and overwrote active credentials!
       // 1) Save the refreshed token back to `matched` so zero refresh state is lost.
       writebackOutgoingSlot(index, { activeAccountId: matched.id }, current.raw, { baseDir, keyring, now });
       // 2) Restore `desired` into active credentials.
@@ -1159,11 +1254,18 @@ export function updateAccountRefreshMetadata(
         nextSlot.quotaKey = info.emailHash || slot.emailHash || slot.quotaKey;
         nextSlot.lastRefreshedAt = now;
 
-        // If this is the currently active account, mirror the freshly minted token to active store too.
+        // Only mirror the freshly minted token to active store if the live active credential
+        // actually belongs to this same account (never overwrite an external login during refresh!).
         const state = readActiveAccountState({ baseDir });
         if (state?.activeAccountId === slot.id) {
           try {
-            writeActiveAgyCredential(info.raw, { home, keyring });
+            const liveActive = readActiveAgyCredential({ home, keyring });
+            if (liveActive?.raw) {
+              const liveInfo = parseAgyTokenPayload(liveActive.raw);
+              if (matchSlotForToken([slot, nextSlot], liveInfo)) {
+                writeActiveAgyCredential(info.raw, { home, keyring });
+              }
+            }
           } catch {
             // Non-fatal: vault copy is already safely persisted.
           }

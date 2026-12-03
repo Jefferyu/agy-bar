@@ -1517,13 +1517,14 @@ function detectRecentSessionInfo(cwd, startedAt) {
     if (match) {
       return {
         sessionId: match.sessionId && !match.sessionId.startsWith('local-') ? match.sessionId : null,
+        accountId: match.accountId || null,
         family: match.model ? detectQuotaFamilyFromModel(match.model) : 'auto',
       };
     }
   } catch {
     // Fall back to auto family.
   }
-  return { sessionId: null, family: 'auto' };
+  return { sessionId: null, accountId: null, family: 'auto' };
 }
 
 async function confirmAutoHandoffPrompt({ fromAlias, toAlias, family }) {
@@ -1543,10 +1544,10 @@ async function confirmAutoHandoffPrompt({ fromAlias, toAlias, family }) {
   }
 }
 
-async function runManagedAgy(rawArgs) {
+async function runManagedAgy(rawArgs, { handoffSavedPath = null, disablePreLaunchAutoSwitch = false } = {}) {
   const cfg = loadConfig();
   const { options } = parseRunArgs(rawArgs);
-  const autoSwitchEnabled = options.autoSwitch ?? cfg.autoSwitchOnLimit;
+  const autoSwitchEnabled = disablePreLaunchAutoSwitch ? false : (options.autoSwitch ?? cfg.autoSwitchOnLimit);
   const autoHandoffEnabled = options.autoHandoff ?? cfg.autoHandoff;
   const visitedAccountIds = new Set();
 
@@ -1554,11 +1555,18 @@ async function runManagedAgy(rawArgs) {
     ? ({ family = 'auto' } = {}) => maybeAutoSwitchAccount({ family })
     : null;
 
-  // Priority 1: Always honor explicit TUI `/swap` staged handoffs (zero false triggers).
+  // Priority 1: Always honor explicit TUI `/swap` staged handoffs (isolated per wrapper PID; zero cross-tab theft).
   const pendingHandoffHook = () => {
-    const pending = consumePendingHandoff({ cwd: process.cwd() });
+    const pending = consumePendingHandoff({ cwd: process.cwd(), wrapperPid: process.pid });
     if (!pending?.toAlias) return null;
     if (pending.toId) visitedAccountIds.add(pending.toId);
+    // Guarantee the exact target account requested by THIS tab's `/swap` is active in Keychain right before
+    // relaunching, even if another tab switched or refreshed credentials in the meantime.
+    try {
+      switchToAccount(pending.toAlias);
+    } catch {
+      // Fall back to syncAccount drift guard if switchToAccount cannot run.
+    }
     const handoff = prepareHandoff({
       cwd: process.cwd(),
       conversationId: pending.conversationId || null,
@@ -1583,6 +1591,7 @@ async function runManagedAgy(rawArgs) {
         const effectiveFamily = family || recent.family;
         const candidate = findAutoSwitchCandidate({
           family: effectiveFamily,
+          accountId: recent.accountId,
           excludeIds: [...visitedAccountIds],
         });
         if (!candidate?.shouldSwitch) return null;
@@ -1621,6 +1630,7 @@ async function runManagedAgy(rawArgs) {
     autoSwitchAccount,
     pendingHandoffHook,
     autoHandoffHook,
+    handoffSavedPath,
   });
 }
 
@@ -1630,7 +1640,6 @@ async function runPostSwitchHandoff({ fromAlias, targetAlias, printOnly = false 
     console.log(handoff.prompt);
     return;
   }
-  const cfg = loadConfig();
   const summaryBits = [
     handoff.artifactCount ? `${handoff.artifactCount} artifact(s)` : null,
     handoff.hasTranscript ? 'transcript' : null,
@@ -1641,10 +1650,9 @@ async function runPostSwitchHandoff({ fromAlias, targetAlias, printOnly = false 
   process.stderr.write(
     `agy-bar: launching fresh agy session on "${targetAlias}" with workspace handoff (${summaryBits || 'workspace'})...\n`,
   );
-  const res = await launchAgyWithProxy(['-i', handoff.prompt], {
-    proxyConfig: cfg.proxy,
-    syncAccount: syncActiveAccountBeforeLaunch,
+  const res = await runManagedAgy(['-i', handoff.prompt], {
     handoffSavedPath: handoff.savedPath,
+    disablePreLaunchAutoSwitch: true,
   });
   if (res.exitCode) process.exitCode = res.exitCode;
 }
@@ -1731,6 +1739,9 @@ async function handleSwitchCommand(args) {
   console.log(
     `Switched active account -> ${res.account.alias}${res.account.maskedEmail ? ` (${res.account.maskedEmail})` : ''}${writebackNote}${limitedNote}`,
   );
+  if (res.keyringWarning) {
+    console.warn(`Warning: OS keyring unavailable (${res.keyringWarning}); wrote fallback token file only.`);
+  }
   if (wantHandoff) {
     await runPostSwitchHandoff({
       fromAlias: res.fromAlias,
@@ -1757,14 +1768,12 @@ async function handleHandoffCommand(args) {
     return;
   }
 
-  const cfg = loadConfig();
   process.stderr.write(
     `agy-bar: launching fresh agy session with handoff (${handoff.hasTranscript ? 'transcript + ' : ''}${handoff.hasGit ? 'git' : 'workspace'})...\n`,
   );
-  const res = await launchAgyWithProxy(['-i', handoff.prompt], {
-    proxyConfig: cfg.proxy,
-    syncAccount: syncActiveAccountBeforeLaunch,
+  const res = await runManagedAgy(['-i', handoff.prompt], {
     handoffSavedPath: handoff.savedPath,
+    disablePreLaunchAutoSwitch: true,
   });
   if (res.exitCode) process.exitCode = res.exitCode;
 }

@@ -640,6 +640,13 @@ export function writeActiveAgyCredential(rawSecret, { home = homedir(), keyring 
     } catch (err) {
       if (err?.code === 'KEYRING_UNAVAILABLE') {
         keyringWarning = err.message;
+        // Best-effort clear stale keyring entry so AGY does not keep authenticating as the old account
+        // instead of reading the updated fallback token file.
+        try {
+          keyring.delete(AGY_KEYRING_SERVICE, AGY_KEYRING_ACCOUNT);
+        } catch {
+          // Ignore delete errors when keyring itself is unavailable.
+        }
       } else {
         throw err;
       }

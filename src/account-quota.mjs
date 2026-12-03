@@ -352,19 +352,21 @@ export function computeSwapHint({
 
 export function findAutoSwitchCandidate({
   family = 'auto',
+  accountId = null,
   excludeIds = [],
   baseDir = configDir(homedir()),
   now = Date.now(),
 } = {}) {
   const state = readActiveAccountState({ baseDir });
-  if (!state?.activeAccountId) {
+  const targetAccountId = accountId || state?.activeAccountId || null;
+  if (!targetAccountId) {
     return { shouldSwitch: false, reason: 'unused' };
   }
   const rows = listAccountsWithQuota({ baseDir, now });
   if (rows.length < 2) {
     return { shouldSwitch: false, reason: 'single-account' };
   }
-  const activeRow = rows.find((r) => r.id === state.activeAccountId);
+  const activeRow = rows.find((r) => r.id === targetAccountId);
   if (!activeRow) {
     return { shouldSwitch: false, reason: 'missing-active' };
   }

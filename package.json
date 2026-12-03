@@ -1,6 +1,6 @@
 {
   "name": "agy-bar",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "description": "Zero-dependency terminal statusline, browser-free multi-account vault & lossless handoff, no-TUN proxy launcher, exact TTFT & tok/s speed, 5-min cache TTL countdown, live pricing cache, automatic tab titles, 52-week token heatmap, and multi-CLI monitor for Antigravity CLI (agy).",
   "type": "module",
   "license": "MIT",

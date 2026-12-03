@@ -611,6 +611,7 @@ export const AGY_BAR_CLEANUP_ENV_VARS = Object.freeze([
   'no_proxy',
   'AGY_BAR_NO_PROXY',
   'AGY_BAR_PROXY_WRAPPER',
+  'AGY_BAR_WRAPPER_PID',
 ]);
 
 export function formatShellCleanup({ shell = 'sh', includeUnsetFunc = true } = {}) {
@@ -876,6 +877,7 @@ export async function launchAgyWithProxy(
 
   const childEnv = buildProxyEnv(resolved, env, { stripExisting: noProxy });
   childEnv.AGY_BAR_PROXY_WRAPPER = '1';
+  childEnv.AGY_BAR_WRAPPER_PID = String(process.pid);
   const target = resolveSpawnTarget(executable, { platform, env });
   const isPrintMode = agyArgs.some((a) => a === '-p' || a === '--print' || a === '--prompt' || a.startsWith('--print=') || a.startsWith('--prompt='));
 
@@ -1004,6 +1006,15 @@ export async function launchAgyWithProxy(
 
     if (nextHop?.resume && nextHop.prompt) {
       hops += 1;
+      // Re-verify active credentials before launching the resumed session so a concurrent
+      // terminal's background token refresh cannot hijack the handoff back to an old account.
+      if (typeof syncAccount === 'function') {
+        try {
+          syncAccount();
+        } catch {
+          // Non-fatal; proceed with resume.
+        }
+      }
       if (!options.quiet) {
         const prefix = nextHop.explicit
           ? `agy-bar: resuming switched session -> "${nextHop.toAlias}" with exact handoff (${hops}/${maxAutoHandoffHops})...\n`

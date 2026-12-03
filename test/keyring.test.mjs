@@ -299,6 +299,27 @@ test('read/write/clearActiveAgyCredential syncs keyring and 0600 fallback file a
     assert.equal(clearRes.clearedFile, true);
     assert.equal(readActiveAgyCredential({ home, keyring }), null);
     assert.equal(existsSync(filePath), false);
+
+    // If keyring.set fails with KEYRING_UNAVAILABLE (e.g. oversized blob on Windows),
+    // writeActiveAgyCredential clears any stale keyring entry so AGY falls through to the updated file.
+    const oldSecret = JSON.stringify({ token: { access_token: 'old-acct', refresh_token: 'old-ref' } });
+    const newSecret = JSON.stringify({ token: { access_token: 'new-acct', refresh_token: 'new-ref' } });
+    keyring.set(AGY_KEYRING_SERVICE, AGY_KEYRING_ACCOUNT, oldSecret);
+    const rejectSetKeyring = {
+      ...keyring,
+      set() {
+        const err = new Error('blob too large');
+        err.code = 'KEYRING_UNAVAILABLE';
+        throw err;
+      },
+    };
+    const degraded = writeActiveAgyCredential(newSecret, { home, keyring: rejectSetKeyring });
+    assert.equal(degraded.wroteKeyring, false);
+    assert.ok(degraded.keyringWarning.includes('blob too large'));
+    assert.equal(keyring.get(AGY_KEYRING_SERVICE, AGY_KEYRING_ACCOUNT), null);
+    const afterDegraded = readActiveAgyCredential({ home, keyring });
+    assert.equal(afterDegraded.source, 'file');
+    assert.equal(afterDegraded.raw, newSecret);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

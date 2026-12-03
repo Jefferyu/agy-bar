@@ -319,3 +319,111 @@ test('explicit pendingHandoff targets exact conversationId and resumes immediate
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('isolates pending handoffs per wrapper PID, re-syncs before resume hops, and parses real AGY transcript.jsonl', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-bar-handoff-pid-'));
+  const repoDir = join(home, 'shared-repo');
+  const baseDir = configDir(home);
+
+  try {
+    mkdirSync(repoDir, { recursive: true });
+
+    // 1) Two tabs in the exact same repo stage /swap with different wrapper PIDs: zero cross-tab theft!
+    writePendingHandoff(
+      { conversationId: 'conv-tab-1', cwd: repoDir, fromAlias: 'a', toAlias: 'b', toId: 'id-b', wrapperPid: 11111 },
+      { baseDir },
+    );
+    writePendingHandoff(
+      { conversationId: 'conv-tab-2', cwd: repoDir, fromAlias: 'a', toAlias: 'c', toId: 'id-c', wrapperPid: 22222 },
+      { baseDir },
+    );
+
+    // Tab 2 exiting consumes ONLY Tab 2's handoff; Tab 1's remains intact!
+    const tab2 = consumePendingHandoff({ baseDir, cwd: repoDir, wrapperPid: 22222 });
+    assert.equal(tab2?.conversationId, 'conv-tab-2');
+    assert.equal(tab2?.toAlias, 'c');
+
+    // Tab 1 exiting from a subdirectory still matches its exact wrapper PID!
+    const tab1 = consumePendingHandoff({ baseDir, cwd: join(repoDir, 'nested', 'sub'), wrapperPid: 11111 });
+    assert.equal(tab1?.conversationId, 'conv-tab-1');
+    assert.equal(tab1?.toAlias, 'b');
+
+    // 2) Real AGY transcript.jsonl format (USER_INPUT with <USER_REQUEST>, PLANNER_RESPONSE, GENERIC, SYSTEM_MESSAGE).
+    const convId = 'conv-real-agy';
+    const transcriptPath = agyBrainTranscriptPath(convId, home);
+    mkdirSync(join(home, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'logs'), { recursive: true });
+    const lines = [
+      JSON.stringify({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>\nFix account switching drift\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time...\n</ADDITIONAL_METADATA>',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: 'SYSTEM_SDK',
+        type: 'SYSTEM_MESSAGE',
+        content: 'Internal system hook noise',
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        thinking: 'Internal thinking only',
+        tool_calls: [{ name: 'read_file' }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: 'MODEL',
+        type: 'GENERIC',
+        content: 'Raw tool stdout that should be skipped',
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        content: 'Fixed drift guard and verified all 120 tests pass.',
+      }),
+    ];
+    writeFileSync(transcriptPath, `${lines.join('\n')}\n`, 'utf8');
+
+    const digest = extractTranscriptDigest(convId, { home });
+    assert.ok(digest.includes('- **User**: Fix account switching drift'));
+    assert.ok(!digest.includes('<USER_REQUEST>'));
+    assert.ok(!digest.includes('ADDITIONAL_METADATA'));
+    assert.ok(digest.includes('- **Assistant**: Fixed drift guard and verified all 120 tests pass.'));
+    assert.ok(!digest.includes('Raw tool stdout'));
+    assert.ok(!digest.includes('Internal system hook noise'));
+
+    // 3) launchAgyWithProxy injects AGY_BAR_WRAPPER_PID and re-invokes syncAccount before resumed hops!
+    let syncCount = 0;
+    const seenEnvs = [];
+    const fakeSpawn = (_cmd, _args, opts) => {
+      seenEnvs.push(opts.env);
+      const child = new EventEmitter();
+      child.kill = () => {};
+      process.nextTick(() => child.emit('exit', 0, null));
+      return child;
+    };
+    let hop = 0;
+    const runRes = await launchAgyWithProxy(['--no-proxy'], {
+      proxyConfig: { mode: 'off', url: null, bypass: ['127.0.0.1'] },
+      env: {},
+      spawnFn: fakeSpawn,
+      stderr: { isTTY: false, write() {} },
+      syncAccount: () => {
+        syncCount += 1;
+        return { active: true, synced: false };
+      },
+      pendingHandoffHook: () => {
+        hop += 1;
+        return hop === 1 ? { resume: true, explicit: true, prompt: 'continue', toAlias: 'b' } : null;
+      },
+    });
+    assert.equal(runRes.hops, 1);
+    assert.equal(syncCount, 2);
+    assert.equal(seenEnvs[0].AGY_BAR_WRAPPER_PID, String(process.pid));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

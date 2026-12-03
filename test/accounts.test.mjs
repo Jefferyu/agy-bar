@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   computeSwapHint,
   evaluateFamilyQuota,
+  findAutoSwitchCandidate,
   formatAccountTable,
   listAccountsWithQuota,
   maybeAutoSwitchAccount,
@@ -31,6 +32,7 @@ import {
   setAccountWeight,
   switchToAccount,
   syncActiveAccountBeforeLaunch,
+  updateAccountRefreshMetadata,
 } from '../src/account-store.mjs';
 import { createMemoryKeyring, readActiveAgyCredential, writeActiveAgyCredential } from '../src/keyring.mjs';
 import { hashAccountIdentifier, readAllAccountQuotas, syncSharedQuota } from '../src/quota-sync.mjs';
@@ -183,6 +185,63 @@ test('multi-terminal drift guard repairs background refresh overwrite without cl
     const untouched = syncActiveAccountBeforeLaunch({ baseDir, home, keyring, now: 5000 });
     assert.equal(untouched.synced, false);
     assert.equal(untouched.reason, 'untracked-login');
+    assert.equal(readActiveAgyCredential({ home, keyring }).raw, tokUnknown);
+
+    // 4) External `/login` into an existing saved account (new refresh_token) must be ADOPTED, never reverted!
+    switchToAccount('alt1', { baseDir, home, keyring, now: 5500 });
+    const tokAFreshLogin = makeFakeToken({ email: 'a@example.com', sub: 'sub-a', access: 'a3-fresh', refresh: 'ref-a-brand-new' });
+    writeActiveAgyCredential(tokAFreshLogin, { home, keyring });
+    const adoptedLogin = syncActiveAccountBeforeLaunch({ baseDir, home, keyring, now: 6000 });
+    assert.equal(adoptedLogin.synced, false);
+    assert.equal(adoptedLogin.adoptedExternal, true);
+    assert.equal(adoptedLogin.alias, 'work');
+    assert.equal(readActiveAgyCredential({ home, keyring }).raw, tokAFreshLogin);
+
+    // 5) External switcher (e.g. Cockpit Tools) writing an unchanged stored token for another saved slot is ADOPTED, never reverted!
+    writeActiveAgyCredential(tokB1, { home, keyring });
+    const adoptedCockpit = syncActiveAccountBeforeLaunch({ baseDir, home, keyring, now: 6500 });
+    assert.equal(adoptedCockpit.synced, false);
+    assert.equal(adoptedCockpit.adoptedExternal, true);
+    assert.equal(adoptedCockpit.alias, 'alt1');
+    assert.equal(readActiveAgyCredential({ home, keyring }).raw, tokB1);
+
+    // 6) With session telemetry present: refreshed token for an account with NO live session is adopted as external switch,
+    //    whereas a refreshed token for an account WITH a live running session IS repaired as genuine background drift!
+    const sessionsDirPath = join(baseDir, 'sessions');
+    mkdirSync(sessionsDirPath, { recursive: true });
+    writeFileSync(
+      join(sessionsDirPath, 'sess-dead.json'),
+      JSON.stringify({ sessionId: 'sess-dead', accountId: 'non-matching', updatedAt: 7000, lastTabHostPid: 999999 }),
+      'utf8',
+    );
+    const tokAFresh2 = makeFakeToken({ email: 'a@example.com', sub: 'sub-a', access: 'a4-ext-refresh', refresh: 'ref-a-brand-new' });
+    writeActiveAgyCredential(tokAFresh2, { home, keyring });
+    const adoptedNoLive = syncActiveAccountBeforeLaunch({ baseDir, home, keyring, now: 7500 });
+    assert.equal(adoptedNoLive.synced, false);
+    assert.equal(adoptedNoLive.adoptedExternal, true);
+    assert.equal(adoptedNoLive.alias, 'work');
+
+    // Now switch to alt1, mark work as having a LIVE running session (process.pid), and simulate background refresh by work.
+    switchToAccount('alt1', { baseDir, home, keyring, now: 8000 });
+    const workRow = listAccountsWithQuota({ baseDir, now: 8000 }).find((r) => r.alias === 'work');
+    writeFileSync(
+      join(sessionsDirPath, 'sess-live-work.json'),
+      JSON.stringify({ sessionId: 'sess-live-work', accountId: workRow.id, updatedAt: 8100, lastTabHostPid: process.pid }),
+      'utf8',
+    );
+    const tokABgRefresh = makeFakeToken({ email: 'a@example.com', sub: 'sub-a', access: 'a5-bg', refresh: 'ref-a-brand-new' });
+    writeActiveAgyCredential(tokABgRefresh, { home, keyring });
+    const repairedLive = syncActiveAccountBeforeLaunch({ baseDir, home, keyring, now: 8200 });
+    assert.equal(repairedLive.synced, true);
+    assert.equal(repairedLive.repairedFrom, 'work');
+    assert.equal(repairedLive.alias, 'alt1');
+    assert.equal(readActiveAgyCredential({ home, keyring }).raw, tokB1);
+
+    // 7) Read-only quota refresh (`updateAccountRefreshMetadata`) must NEVER clobber a different active Keychain login!
+    const altRow = listAccountsWithQuota({ baseDir, now: 8200 }).find((r) => r.alias === 'alt1');
+    writeActiveAgyCredential(tokUnknown, { home, keyring });
+    const tokBRefreshed = makeFakeToken({ email: 'b@example.com', sub: 'sub-b', access: 'b2-quota-refresh', refresh: 'ref-b' });
+    updateAccountRefreshMetadata(altRow.id, { rawSecret: tokBRefreshed, baseDir, home, keyring, now: 8500 });
     assert.equal(readActiveAgyCredential({ home, keyring }).raw, tokUnknown);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -407,6 +466,18 @@ test('multi-account passive quota isolation, reset-due READY promotion, smart ne
     const noOp = maybeAutoSwitchAccount({ family: 'gemini', baseDir, home, keyring, now });
     assert.equal(noOp.switched, false);
     assert.equal(noOp.reason, 'not-limited');
+
+    // Explicit session accountId overrides global state.activeAccountId in findAutoSwitchCandidate:
+    // global active is alt1 (READY), yet checking work (LIMITED) still detects shouldSwitch -> alt1!
+    const sessionCandidate = findAutoSwitchCandidate({ family: 'gemini', accountId: a.id, baseDir, now });
+    assert.equal(sessionCandidate.shouldSwitch, true);
+    assert.equal(sessionCandidate.fromAlias, 'work');
+    assert.equal(sessionCandidate.toAlias, 'alt1');
+    // Conversely, checking READY alt1 when work is global active does NOT false-trigger!
+    switchToAccount('work', { baseDir, home, keyring, now });
+    const healthyTab = findAutoSwitchCandidate({ family: 'gemini', accountId: b.id, baseDir, now });
+    assert.equal(healthyTab.shouldSwitch, false);
+    assert.equal(healthyTab.reason, 'not-limited');
 
     // Config toggles swapHint, autoSwitchOnLimit, and autoHandoff cleanly.
     const cfgPath = join(baseDir, 'config.json');

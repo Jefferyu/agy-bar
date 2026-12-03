@@ -760,11 +760,12 @@ async function renderDoctorCommand(cmd, { home, platform, env }) {
 }
 
 async function renderSwapCommand(cmd, { payload, home, env, keyring = undefined }) {
-  const [configMod, storeMod, quotaMod, handoffMod] = await Promise.all([
+  const [configMod, storeMod, quotaMod, handoffMod, telemetryMod] = await Promise.all([
     import('./config.mjs'),
     import('./account-store.mjs'),
     import('./account-quota.mjs'),
     import('./handoff.mjs'),
+    import('./telemetry.mjs'),
   ]);
   const baseDir = configMod.configDir(home);
   const cfg = configMod.loadConfig(configMod.configPath(home));
@@ -780,6 +781,12 @@ async function renderSwapCommand(cmd, { payload, home, env, keyring = undefined 
 
   const effectiveFamily = cmd.family || quotaMod.detectQuotaFamilyFromModel(payload?.modelName || '');
   const state = storeMod.readActiveAccountState({ baseDir });
+  const sessionState = payload?.conversationId
+    ? telemetryMod.peekSessionState({ conversation_id: payload.conversationId }, { baseDir })
+    : null;
+  const sessionAccountId =
+    sessionState?.accountId && rows.some((r) => r.id === sessionState.accountId) ? sessionState.accountId : null;
+  const currentAccountId = sessionAccountId || state?.activeAccountId || null;
 
   let targetAlias = cmd.target;
   let pickedInfo = null;
@@ -790,7 +797,7 @@ async function renderSwapCommand(cmd, { payload, home, env, keyring = undefined 
 
   if (String(targetAlias).toLowerCase() === 'next') {
     pickedInfo = quotaMod.pickNextBestAccount(rows, {
-      currentId: state?.activeAccountId || null,
+      currentId: currentAccountId,
       family: effectiveFamily,
     });
     if (!pickedInfo?.account) {
@@ -847,6 +854,7 @@ async function renderSwapCommand(cmd, { payload, home, env, keyring = undefined 
         toAlias: switchRes.account.alias,
         toId: switchRes.account.id,
         family: effectiveFamily,
+        wrapperPid: env?.AGY_BAR_WRAPPER_PID || null,
       },
       { baseDir },
     );
@@ -902,6 +910,10 @@ async function renderSwapCommand(cmd, { payload, home, env, keyring = undefined 
   }
   if (pickedInfo?.allLimited) {
     lines.push(color ? '\x1b[33mNote: all accounts are currently LIMITED — picked earliest reset.\x1b[0m' : 'Note: all accounts are currently LIMITED — picked earliest reset.');
+  }
+  if (switchRes.keyringWarning) {
+    const warnLine = `Warning: OS keyring unavailable (${switchRes.keyringWarning}); wrote fallback token file only.`;
+    lines.push(color ? `\x1b[33m${warnLine}\x1b[0m` : warnLine);
   }
   lines.push(color ? `\x1b[2m${nextStep}\x1b[22m` : nextStep);
   if (refreshedRows.length > 1) {
