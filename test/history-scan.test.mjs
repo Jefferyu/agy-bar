@@ -314,7 +314,13 @@ test('statusline returns immediately and retains the last complete totals while 
     ...args,
     spawnFn: (...spawnArgs) => {
       const worker = spawn(...spawnArgs);
-      workers.push(once(worker, 'exit'));
+      const exit = once(worker, 'exit');
+      workers.push(async () => {
+        // The statusline releases this handle. The test needs it referenced until the child exits.
+        worker.ref();
+        const [code] = await exit;
+        assert.equal(code, 0);
+      });
       return worker;
     },
   });
@@ -323,8 +329,7 @@ test('statusline returns immediately and retains the last complete totals while 
   const initial = await Promise.all([tick(now), tick(now)]);
   assert.deepEqual(initial, [{ partial: true }, { partial: true }]);
   assert.equal(workers.length, 1);
-  const [firstCode] = await workers[0];
-  assert.equal(firstCode, 0);
+  await workers[0]();
   const complete = readUsageSummary(options);
   assert.equal(complete.totalTokens, 300);
   assert.deepEqual(await tick(complete.updatedAt + 1), complete);
@@ -337,8 +342,7 @@ test('statusline returns immediately and retains the last complete totals while 
   assert.equal(pending.totalTokens, 300);
   assert.equal(pending.partial, undefined);
   assert.equal(workers.length, 2);
-  const [secondCode] = await workers[1];
-  assert.equal(secondCode, 0);
+  await workers[1]();
   assert.equal(readUsageSummary(options).totalTokens, 700);
 });
 
