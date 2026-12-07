@@ -419,6 +419,10 @@ function formatUsageSummarySegment(
   { withWeek = true, withMonth = true, withTotal = true, withTodayCost = true } = {},
 ) {
   if (!usageSummary || typeof usageSummary !== 'object') return '';
+  if (usageSummary.partial) {
+    const showUsage = show.todayTokens || show.todayCost || show.weekTokens || show.monthTokens || show.totalTokens;
+    return showUsage ? fg('USAGE scanning…', palette.muted, color) : '';
+  }
   const parts = [];
   const today = nonNegNumber(usageSummary.todayTokens);
   const todayCost = nonNegNumber(usageSummary.todayCostUsd);

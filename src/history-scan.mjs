@@ -1,10 +1,11 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { configDir } from './config.mjs';
 import { writeFileAtomic } from './fs-atomic.mjs';
 import { createCostEstimator } from './pricing.mjs';
-import { decodePbFields, parseStepTimingMetadata } from './step-timing.mjs';
+import { decodePbFields, getDbVersionStamp, parseStepTimingMetadata } from './step-timing.mjs';
 
 const MODEL_ENUM_MAP = Object.freeze({
   1535: 'Gemini 4 Neon',
@@ -15,7 +16,8 @@ const MODEL_ENUM_MAP = Object.freeze({
   1319: 'Gemini 3.8 Flash',
 });
 
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
+const ROW_BATCH_SIZE = 256;
 
 export function resolveModelEnum(enumId) {
   if (typeof enumId !== 'number' || !Number.isFinite(enumId)) return 'Unknown';
@@ -287,6 +289,13 @@ function attachSessionCost(summary, sessionId) {
   return sessionCostUsd !== null ? { ...summary, sessionCostUsd } : summary;
 }
 
+function snapshotWhileScanning(existing, todayKey, sessionId) {
+  if (!existing || existing.partial) return { partial: true };
+  if (existing.date === todayKey) return attachSessionCost(existing, sessionId);
+  // Across midnight only the all-time total from the previous snapshot is still applicable.
+  return { totalTokens: existing.totalTokens };
+}
+
 export async function getOrRefreshUsageSummary({
   home = homedir(),
   baseDir = configDir(home),
@@ -297,7 +306,7 @@ export async function getOrRefreshUsageSummary({
   deltaCostUsd = 0,
   hasRunningSubagents = false,
   allowScan = true,
-  scanBudgetMs = Infinity,
+  requestRefresh = null,
   fallbackEntries = null,
   parentMap = null,
 } = {}) {
@@ -333,18 +342,18 @@ export async function getOrRefreshUsageSummary({
   }
 
   if (allowScan) {
-    const scan = await scanConversationHistory({
-      home,
-      baseDir,
-      sourceFilter: 'all',
-      useCache: true,
-      timeBudgetMs: scanBudgetMs,
-    });
-    if (scan.supported && scan.entries.length > 0) {
-      const resolvedParents = parentMap || (await readConversationParentMap({ home }));
-      const summary = computeUsageSummary(scan.entries, { now, parentMap: resolvedParents, home, baseDir });
-      if (scan.incomplete) summary.partial = true;
-      return attachSessionCost(saveUsageSummary(summary, { baseDir }), sessionId);
+    if (requestRefresh) {
+      if (await requestRefresh({ home, baseDir, now })) {
+        return snapshotWhileScanning(existing, todayKey, sessionId);
+      }
+    } else {
+      const scan = await scanConversationHistory({ home, baseDir });
+      if (scan.incomplete) return snapshotWhileScanning(existing, todayKey, sessionId);
+      if (scan.supported && (scan.entries.length || !fallbackEntries?.length)) {
+        const resolvedParents = parentMap || (scan.entries.length ? await readConversationParentMap({ home }) : null);
+        const summary = computeUsageSummary(scan.entries, { now, parentMap: resolvedParents, home, baseDir });
+        return attachSessionCost(saveUsageSummary(summary, { baseDir }), sessionId);
+      }
     }
   }
 
@@ -402,13 +411,46 @@ export function defaultConversationRoots(home = homedir()) {
   ];
 }
 
+// The native iterator holds a SQLite read snapshot and streams metadata without materializing a whole DB.
+// The paged fallback also runs in the same read transaction on early experimental node:sqlite builds.
+function* usageRows(db) {
+  const sql = 'SELECT metadata FROM steps WHERE step_type = 15 AND status = 3';
+  const statement = db.prepare(sql);
+  if (typeof statement.iterate === 'function') {
+    yield* statement.iterate();
+    return;
+  }
+  const paged = db.prepare(`${sql} LIMIT ? OFFSET ?`);
+  for (let offset = 0; ; offset += ROW_BATCH_SIZE) {
+    const rows = paged.all(ROW_BATCH_SIZE, offset);
+    yield* rows;
+    if (rows.length < ROW_BATCH_SIZE) return;
+  }
+}
+
+async function readDbUsage(DatabaseSync, path, session, source) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec('BEGIN');
+    const entries = [];
+    let rows = 0;
+    for (const row of usageRows(db)) {
+      const entry = parseStepUsageMetadata(row.metadata, { session, source });
+      if (entry) entries.push(entry);
+      if (++rows % ROW_BATCH_SIZE === 0) await yieldToEventLoop();
+    }
+    return entries;
+  } finally {
+    db.close(); // Releases the read transaction, including on parse/query failure.
+  }
+}
+
 export async function scanConversationHistory({
   home = homedir(),
   baseDir = configDir(home),
   roots = null,
   sourceFilter = 'all',
   useCache = true,
-  timeBudgetMs = Infinity,
 } = {}) {
   let DatabaseSync;
   try {
@@ -417,116 +459,72 @@ export async function scanConversationHistory({
     return { supported: false, entries: [], scannedDbs: 0, cachedDbs: 0, incomplete: false };
   }
 
-  const startedAt = Date.now();
-  const hasBudget = typeof timeBudgetMs === 'number' && Number.isFinite(timeBudgetMs) && timeBudgetMs >= 0;
-
-  const targetRoots = (roots || defaultConversationRoots(home)).filter(
-    (r) => (sourceFilter === 'all' || r.source === sourceFilter) && existsSync(r.dir),
-  );
-
   const cacheFile = scanCachePath(baseDir);
-  const cache = useCache ? loadScanCache(cacheFile) : { version: CACHE_SCHEMA_VERSION, files: {} };
-  const nextFiles = {};
-  const entries = [];
+  const files = useCache ? loadScanCache(cacheFile).files : {};
+  const listedDirs = new Set();
+  const seen = new Set();
   const pending = [];
+  const groups = [];
   let scannedDbs = 0;
   let cachedDbs = 0;
-  let cacheDirty = false;
+  let dirty = false;
   let incomplete = false;
 
-  for (const { source, dir } of targetRoots) {
-    let filenames = [];
+  // Freeze the work list once per pass. Writes to an active conversation cannot move it ahead of older DBs.
+  for (const { source, dir } of roots || defaultConversationRoots(home)) {
+    if (sourceFilter !== 'all' && source !== sourceFilter) continue;
+    let names;
     try {
-      filenames = readdirSync(dir).filter((f) => f.endsWith('.db'));
-    } catch {
+      names = readdirSync(dir);
+    } catch (err) {
+      if (err.code === 'ENOENT') listedDirs.add(dir);
+      else incomplete = true;
       continue;
     }
-
-    for (const file of filenames) {
-      const fullPath = join(dir, file);
-      let stat;
-      try {
-        stat = statSync(fullPath);
-      } catch {
-        continue;
+    listedDirs.add(dir);
+    for (const name of names) {
+      if (!name.endsWith('.db')) continue;
+      const path = join(dir, name);
+      seen.add(path);
+      const stamp = getDbVersionStamp(path); // Includes SQLite WAL changes before checkpoint.
+      const previous = files[path];
+      if (stamp && previous?.stamp === stamp && Array.isArray(previous.entries)) {
+        cachedDbs++;
+        groups.push(previous.entries);
+      } else {
+        pending.push({ path, stamp, session: name.slice(0, -3), source });
       }
-
-      const cached = cache.files[fullPath];
-      if (useCache && cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && Array.isArray(cached.entries)) {
-        nextFiles[fullPath] = cached;
-        cachedDbs += 1;
-        for (const item of cached.entries) entries.push(item);
-        continue;
-      }
-
-      pending.push({
-        source,
-        file,
-        fullPath,
-        mtimeMs: stat.mtimeMs,
-        size: stat.size,
-        prevCached: cached && Array.isArray(cached.entries) ? cached : null,
-      });
     }
   }
 
-  // Scan most recently modified conversations first so live/today totals stabilize immediately.
-  if (pending.length > 1) {
-    pending.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  }
-
-  for (let i = 0; i < pending.length; i += 1) {
-    if (i > 0 && hasBudget && Date.now() - startedAt >= timeBudgetMs) {
+  for (const { path, stamp, session, source } of pending) {
+    try {
+      const entries = await readDbUsage(DatabaseSync, path, session, source);
+      groups.push(entries);
+      if (stamp) {
+        files[path] = { stamp, entries };
+        dirty = true;
+      }
+      scannedDbs++;
+    } catch (err) {
+      // A new/legacy DB may not have a usable steps table yet. Recheck it on the next pass.
+      const code = err?.errcode & 0xff;
+      const unknownSchema = code === 1 && /^no such (table|column):/i.test(err.message);
+      if (!files[path] && (unknownSchema || code === 26 /* SQLITE_NOTADB */)) continue;
+      // A transient read error must never cache an empty DB or publish an undercount.
       incomplete = true;
-      for (let j = i; j < pending.length; j += 1) {
-        const skipped = pending[j];
-        if (skipped.prevCached) {
-          nextFiles[skipped.fullPath] = skipped.prevCached;
-          for (const item of skipped.prevCached.entries) entries.push(item);
-        }
-      }
-      break;
+      if (Array.isArray(files[path]?.entries)) groups.push(files[path].entries);
     }
-
-    const { source, file, fullPath, mtimeMs, size, prevCached } = pending[i];
-    const session = file.replace(/\.db$/i, '');
-    const dbEntries = [];
-    let db;
-    let readOk = false;
-    try {
-      db = new DatabaseSync(fullPath, { readOnly: true });
-      scannedDbs += 1;
-      const rows = db.prepare('SELECT metadata FROM steps WHERE step_type = 15 AND status = 3').all();
-      for (const row of rows) {
-        const parsed = parseStepUsageMetadata(row.metadata, { session, source });
-        if (parsed) dbEntries.push(parsed);
-      }
-      readOk = true;
-    } catch {
-      // Skip unreadable or locked DB files cleanly.
-    } finally {
-      try {
-        db?.close();
-      } catch {
-        // Ignore close errors.
-      }
-    }
-
-    if (!readOk && prevCached) {
-      nextFiles[fullPath] = prevCached;
-      for (const item of prevCached.entries) entries.push(item);
-      continue;
-    }
-
-    nextFiles[fullPath] = { mtimeMs, size, entries: dbEntries };
-    cacheDirty = true;
-    for (const item of dbEntries) entries.push(item);
   }
 
-  const cacheKeysChanged = !incomplete && Object.keys(cache.files).length !== Object.keys(nextFiles).length;
-  if (useCache && (cacheDirty || cacheKeysChanged)) {
-    saveScanCache(cacheFile, { version: CACHE_SCHEMA_VERSION, files: nextFiles });
+  if (useCache) {
+    for (const path of Object.keys(files)) {
+      if (listedDirs.has(dirname(path)) && !seen.has(path)) {
+        delete files[path];
+        dirty = true;
+      }
+    }
+    if (dirty) saveScanCache(cacheFile, { version: CACHE_SCHEMA_VERSION, files });
   }
-
-  return { supported: true, entries, scannedDbs, cachedDbs, incomplete };
+  return { supported: true, entries: groups.flat(), scannedDbs, cachedDbs, incomplete };
 }

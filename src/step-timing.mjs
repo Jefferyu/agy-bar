@@ -133,12 +133,12 @@ export function getDbVersionStamp(dbPath) {
     if (existsSync(walPath)) {
       try {
         const wal = statSync(walPath);
-        walStamp = `${Math.trunc(wal.mtimeMs)}:${wal.size}`;
+        walStamp = `${wal.mtimeMs}:${wal.size}`;
       } catch {
         // Ignore transient WAL removal between existsSync and statSync.
       }
     }
-    return `${Math.trunc(main.mtimeMs)}:${main.size}:${walStamp}`;
+    return `${main.mtimeMs}:${main.size}:${walStamp}`;
   } catch {
     return null;
   }

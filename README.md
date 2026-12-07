@@ -131,6 +131,8 @@ Choose from **8 gauge styles** (`segments` default `▮▮▮▯▯▯`, `square
 
 Incrementally scans local Antigravity CLI & Desktop conversation DBs in **read-only mode** (never reads prompt/reply text; `< 20ms` cached) to render an 80-col-safe 4-card overview (`All-Time / Today / Month / Year`), a **52-week terminal activity heatmap** (`purple` / `green` / `cyan` / `amber`, auto-adapted for dark & light themes), active streaks, CLI vs Desktop breakdown, per-model TTFT/speed table, and **estimated API cost + cache savings**.
 
+The statusline shows `USAGE scanning…` during the first scan. Later refreshes run in the background and keep the last complete totals visible.
+
 **Zero-Token Inline TUI Mode**: `agy-bar install` registers an official Antigravity `PreInvocation` hook (`~/.gemini/config/hooks.json`, preserving any existing hooks; opt out via `--no-tui-hook` or manage via `agy-bar hook on|off|uninstall`) paired with a native `/stats` skill in `agy`'s `/` autocomplete menu. Typing `/stats` (or `/stats today`, `/stats 30d --palette green`, `/agy-bar accounts`, `/agy-bar monitor`, `/agy-bar doctor`) inside `agy` short-circuits **before calling the model** — rendering the full 24-bit true-color dashboard inline with **0 tokens and 0 model requests**, while natural-language questions like `/stats why did cost spike today?` still pass through to the agent normally.
 
 ![agy-bar 52-week terminal token heatmap preview](https://raw.githubusercontent.com/xy-tuoren/agy-bar/main/assets/stats-preview.svg)

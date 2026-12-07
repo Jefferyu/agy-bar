@@ -7,6 +7,7 @@ import { classifyAgentActivity, extractNativeCostUsd } from './agent-state.mjs';
 import { sanitizeText } from './ansi.mjs';
 import { loadConfig } from './config.mjs';
 import { readGitInfo } from './git.mjs';
+import { requestHistoryRefresh } from './history-refresh.mjs';
 import { getOrRefreshUsageSummary } from './history-scan.mjs';
 import { maybeTriggerBackgroundPricingSync } from './pricing-sync.mjs';
 import { extractAccountKey, syncSharedQuota } from './quota-sync.mjs';
@@ -194,8 +195,7 @@ export async function runStatusline({ stdin = process.stdin, stdout = process.st
         deltaCostUsd: telemetry.turnCostDeltaUsd || 0,
         hasRunningSubagents: activity.runningSubagents > 0,
         allowScan: config.dbTiming,
-        // Cap synchronous cold-scan time per statusline tick so large histories never trip CLI timeouts.
-        scanBudgetMs: 800,
+        requestRefresh: requestHistoryRefresh,
       });
     }
 

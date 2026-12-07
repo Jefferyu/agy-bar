@@ -127,6 +127,14 @@ test('renders minimal DAY/USD, WK, MO, and ALL token totals on line 1 and sheds 
   assert.ok(!narrow.includes('ALL 906M'));
 });
 
+test('shows scanning on the cold statusline instead of reporting partial totals as final', () => {
+  const [line] = renderStatusline({ ...fixtures.geminiNormal, terminal_width: 140 }, {
+    color: false, usageSummary: { partial: true, todayTokens: 120, totalTokens: 350 },
+  }).split('\n');
+  assert.match(line, /USAGE scanning/);
+  assert.doesNotMatch(line, /(?:DAY|ALL) \d/);
+});
+
 test('dashboard preset renders 2 lines with git, context bar, cache, and Gemini quota', () => {
   const out = renderStatusline(fixtures.geminiNormal, {
     config: normalizeConfig({ preset: 'dashboard', theme: 'slate-dark' }),

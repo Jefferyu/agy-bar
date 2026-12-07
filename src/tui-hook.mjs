@@ -644,9 +644,9 @@ async function renderStatsCommand(cmd, { home, env }) {
     if (scan.supported && scan.entries.length > 0) {
       entries = scan.entries;
       sourceLabel = cmd.source === 'all' ? 'cli+desktop' : cmd.source;
-      if (cmd.source === 'all') {
+      if (cmd.source === 'all' && !scan.incomplete) {
         const parentMap = await scanMod.readConversationParentMap({ home });
-        scanMod.saveUsageSummary(scanMod.computeUsageSummary(scan.entries, { parentMap }), { baseDir });
+        scanMod.saveUsageSummary(scanMod.computeUsageSummary(scan.entries, { parentMap, home, baseDir }), { baseDir });
       }
     } else {
       entries = statsMod.readLedger({ baseDir });

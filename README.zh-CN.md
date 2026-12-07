@@ -131,6 +131,8 @@ CTX ▮▮▮▯▯▯▯▯ 42.6% (1.0M) │ CACHE 88%·3m42s │ TTFT 1.9s·15
 
 只读增量扫描本机 Antigravity CLI 与桌面端全部历史会话库（**不读任何聊天正文**，带增量缓存二次运行 `< 20ms`），直接在终端内渲染适配 80 列宽度的 **全量 / 今日 / 本月 / 年度 4 项总览卡片**、**52 周活动热力图**（`purple` / `green` / `cyan` / `amber` 四套渐变，自动适配深浅主题）、连续活跃天数、CLI 与桌面端占比、各模型 TTFT/速率排行、以及 **参考 API 费用与缓存省钱金额**。
 
+首次统计时，状态栏显示 `USAGE scanning…`。后续刷新在后台进行，期间保留上一次完整统计。
+
 **`agy` TUI 内原生零 Token 直出**：`agy-bar install` 会自动配置官方 `PreInvocation` 钩子（`~/.gemini/config/hooks.json`，完整保留你的其他已有 hook；可 `--no-tui-hook` 跳过或随时 `agy-bar hook on|off|uninstall`）并在 `agy` 原生 `/` 补全菜单注册 `/stats`。直接在 `agy` 对话框敲 `/` 选 `/stats`（支持 `/stats today`、`/stats 30d --palette green --52w` 以及 `/agy-bar accounts` / `/agy-bar monitor` / `/agy-bar doctor`），即可在模型调用前直接短路，**0 token、0 模型请求、全 24-bit 真彩内联渲染**；若后面接自然语言追问（如 `/stats 为什么今天费用飙升`），则自动放行给 Agent 正常分析。
 
 ![agy-bar 52 周终端 Token 热力图预览](https://raw.githubusercontent.com/xy-tuoren/agy-bar/main/assets/stats-preview.svg)

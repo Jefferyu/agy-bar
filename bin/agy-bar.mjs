@@ -550,7 +550,7 @@ export async function main(argv = process.argv.slice(2)) {
       if (scan.supported && scan.entries.length > 0) {
         entries = scan.entries;
         sourceLabel = source === 'all' ? 'cli+desktop' : source;
-        if (source === 'all') {
+        if (source === 'all' && !scan.incomplete) {
           const parentMap = await readConversationParentMap();
           saveUsageSummary(computeUsageSummary(scan.entries, { parentMap }));
         }
